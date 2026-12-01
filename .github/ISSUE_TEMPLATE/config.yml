@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Discussion
+    url: https://github.com/srothgan/claude-code-rust/discussions
+    about: Use GitHub Discussions for questions, help, and general conversation
+  - name: Code of Conduct Report
+    url: https://srothgan.github.io/claude-code-rust/governance.html#community-conduct-and-reporting
+    about: Report code of conduct concerns privately to the project maintainer

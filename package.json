@@ -1,0 +1,56 @@
+{
+  "name": "claude-code-rust",
+  "version": "0.16.4",
+  "description": "Claude Code Rust - native Rust terminal interface for Claude Code",
+  "keywords": [
+    "cli",
+    "tui",
+    "claude",
+    "claude-code",
+    "anthropic",
+    "agent-sdk",
+    "ai",
+    "terminal",
+    "rust",
+    "ratatui"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srothgan/claude-code-rust.git"
+  },
+  "bugs": {
+    "url": "https://github.com/srothgan/claude-code-rust/issues"
+  },
+  "homepage": "https://github.com/srothgan/claude-code-rust#readme",
+  "bin": {
+    "claude-rs": "bin/claude-rs.js"
+  },
+  "files": [
+    "bin",
+    "agent-sdk/dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "workspaces": [
+    "agent-sdk"
+  ],
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.332",
+    "@microsoft/copilot-sdk": "2.0.5"
+  },
+  "scripts": {
+    "prepack": "npm --prefix agent-sdk run build",
+    "quality:duplicates": "jscpd --config .jscpd.json src agent-sdk/src bin --no-tips --no-colors",
+    "quality:duplicates:summary": "node scripts/quality/jscpd-warning-summary.mjs jscpd-report/jscpd-report.json"
+  },
+  "devDependencies": {
+    "jscpd": "5.4.3"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

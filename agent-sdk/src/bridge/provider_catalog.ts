@@ -1,0 +1,504 @@
+import { execFile } from "node:child_process";
+import type {
+  AvailableModel,
+  ProviderConfig,
+  ProviderEndpoint,
+  ProviderKind,
+  ProviderStatus,
+} from "../types.js";
+import { asRecordOrNull } from "./shared.js";
+
+/** A model of the catalog: `id` is what the app selects, `sdkId` what the Copilot runtime selects. */
+export interface CatalogModel extends AvailableModel {
+  sdkId: string;
+  /** Name of the catalog entry serving the model. */
+  provider: string;
+}
+
+/** A provider connection after secrets and defaults are resolved. */
+export interface ResolvedEndpoint {
+  name: string;
+  kind: ProviderKind;
+  baseUrl?: string;
+  apiKey?: string;
+  /** GitHub login (github-copilot), or undefined for the account the Copilot CLI is signed in with. */
+  account?: string;
+  token?: string;
+  detected: boolean;
+  /** Why the endpoint could not be resolved (missing key or token). */
+  error?: string;
+}
+
+export interface CatalogEntry {
+  endpoint: ResolvedEndpoint;
+  status: Omit<ProviderStatus, "active">;
+  models: CatalogModel[];
+}
+
+export interface ByokProvider {
+  endpoint: ResolvedEndpoint;
+  models: CatalogModel[];
+}
+
+export interface ProviderSessionHandle {
+  on(handler: (event: { type: string; data?: unknown }) => void): () => void;
+  send(options: { prompt: string; attachments?: Array<{ type: "blob"; data: string; mimeType: string }> }): Promise<unknown>;
+  abort(): Promise<unknown>;
+  setModel(model: string): Promise<unknown>;
+  disconnect(): Promise<unknown>;
+}
+
+export type ProviderPermissionDecision =
+  | { kind: "approve-once" }
+  | { kind: "reject"; feedback?: string };
+
+export interface OpenSessionOptions {
+  /** The Copilot entry whose identity the session uses; undefined disables Copilot models. */
+  copilot?: ResolvedEndpoint;
+  byok: ByokProvider[];
+  model: string;
+  cwd: string;
+  onPermission: (request: Record<string, unknown>) => Promise<ProviderPermissionDecision>;
+}
+
+/** The runtime that serves provider models; the Copilot SDK in production, a fake in tests. */
+export interface ProviderBackend {
+  /** The signed-in login and models of a Copilot identity; throws when it cannot serve models. */
+  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string }> }>;
+  /** The models of an OpenAI-compatible endpoint; throws when it is unreachable or refuses the key. */
+  byokModels(endpoint: ResolvedEndpoint): Promise<AvailableModel[]>;
+  openSession(options: OpenSessionOptions): Promise<ProviderSessionHandle>;
+  shutdown(): Promise<void>;
+}
+
+export const PROVIDER_LABELS: Record<ProviderKind | "claude", string> = {
+  claude: "Claude",
+  "github-copilot": "GitHub Copilot",
+  openai: "OpenAI",
+  ollama: "Ollama",
+  "llama-cpp": "llama.cpp",
+  librechat: "LibreChat",
+};
+
+const DEFAULT_BASE_URLS: Partial<Record<ProviderKind, string>> = {
+  openai: "https://api.openai.com/v1",
+  ollama: "http://localhost:11434/v1",
+};
+
+const KEY_ENV: Partial<Record<ProviderKind, string>> = {
+  openai: "OPENAI_API_KEY",
+  librechat: "LIBRECHAT_API_KEY",
+};
+
+/** OpenAI lists embedding, audio and image models that cannot drive a coding session. */
+const NON_CHAT_OPENAI_MODEL = /(embedding|tts|whisper|dall-e|davinci|babbage|moderation|image|audio|realtime|transcribe|search|computer-use)/i;
+
+// --- Catalog --------------------------------------------------------------------------------
+
+let backend: ProviderBackend = createCopilotBackend();
+let configured: ProviderEndpoint[] = [];
+let cliProvider: ProviderConfig | undefined;
+let entries: CatalogEntry[] = [];
+let discovery: Promise<void> = Promise.resolve();
+let generation = 0;
+const listeners = new Set<() => void>();
+
+/** Test hook: replace the Copilot SDK backend with a fake. */
+export function setProviderBackendForTests(fake?: ProviderBackend): void {
+  backend = fake ?? createCopilotBackend();
+  configured = [];
+  cliProvider = undefined;
+  entries = [];
+  discovery = Promise.resolve();
+  listeners.clear();
+}
+
+export function providerBackend(): ProviderBackend {
+  return backend;
+}
+
+export function onCatalogChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function catalogEntries(): readonly CatalogEntry[] {
+  return entries;
+}
+
+export function catalogModels(): CatalogModel[] {
+  return entries.flatMap((entry) => entry.models);
+}
+
+export function catalogModel(id: string): CatalogModel | undefined {
+  return catalogModels().find((model) => model.id === id);
+}
+
+export function catalogEntry(name: string): CatalogEntry | undefined {
+  return entries.find((entry) => entry.endpoint.name === name);
+}
+
+/** Wait for the discovery in progress, including one started while waiting. */
+export async function catalogReady(): Promise<void> {
+  let current: Promise<void>;
+  do {
+    current = discovery;
+    await current;
+  } while (current !== discovery);
+}
+
+/** Discover the auto-detected providers when the app has not configured any yet. */
+export function ensureCatalogStarted(): void {
+  if (generation === 0) void rediscover();
+}
+
+/** Replace the providers saved in the app and discover their models again. */
+export function configureProviders(providers: ProviderEndpoint[]): Promise<void> {
+  configured = providers;
+  return rediscover();
+}
+
+/** Add the provider of `--provider` to the catalog. */
+export function setCliProvider(config: ProviderConfig | undefined): Promise<void> {
+  const changed = JSON.stringify(config) !== JSON.stringify(cliProvider);
+  cliProvider = config;
+  return changed ? rediscover() : catalogReady();
+}
+
+/** The catalog name of the `--provider` connection. */
+export function cliProviderName(config: ProviderConfig): string {
+  if (config.kind === "github-copilot") return config.copilot_account ?? "copilot";
+  return config.kind;
+}
+
+function rediscover(): Promise<void> {
+  const current = ++generation;
+  discovery = discover(current);
+  return discovery;
+}
+
+async function discover(current: number): Promise<void> {
+  const endpoints = await resolveEndpoints();
+  if (current !== generation) return;
+  entries = endpoints.map((endpoint) => ({
+    endpoint,
+    status: baseStatus(endpoint, "pending"),
+    models: [],
+  }));
+  notify();
+  const discovered = await Promise.all(endpoints.map(discoverEntry));
+  if (current !== generation) return;
+  // An auto-detected provider that is not running is simply absent.
+  entries = discovered.filter((entry) => !(entry.endpoint.detected && entry.status.state === "error" && entry.endpoint.kind !== "github-copilot"));
+  notify();
+}
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function baseStatus(endpoint: ResolvedEndpoint, state: ProviderStatus["state"]): Omit<ProviderStatus, "active"> {
+  return {
+    name: endpoint.name,
+    kind: endpoint.kind,
+    label: PROVIDER_LABELS[endpoint.kind],
+    ...(endpoint.account ? { account: endpoint.account } : {}),
+    ...(endpoint.baseUrl ? { base_url: endpoint.baseUrl } : {}),
+    state,
+    model_count: 0,
+    detected: endpoint.detected,
+  };
+}
+
+async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> {
+  try {
+    if (endpoint.error) throw new Error(endpoint.error);
+    if (endpoint.kind === "github-copilot") {
+      const { login, models } = await backend.copilotModels(endpoint);
+      const resolved = { ...endpoint, account: endpoint.account ?? login };
+      const catalog = models.map((model): CatalogModel => ({
+        id: `${endpoint.name}/${model.id}`,
+        sdkId: model.id,
+        provider: endpoint.name,
+        display_name: model.name || model.id,
+        description: `${PROVIDER_LABELS[endpoint.kind]} (${login})`,
+        supports_effort: false,
+        supported_effort_levels: [],
+      }));
+      return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
+    }
+    if ((endpoint.kind === "librechat" || endpoint.kind === "openai") && !endpoint.apiKey) {
+      throw new Error(`no API key: run /provider key ${endpoint.name}`);
+    }
+    let listed = await backend.byokModels(endpoint);
+    if (endpoint.kind === "openai") listed = listed.filter((model) => !NON_CHAT_OPENAI_MODEL.test(model.id));
+    const host = endpoint.baseUrl ? safeHost(endpoint.baseUrl) : undefined;
+    const catalog = listed.map((model): CatalogModel => ({
+      ...model,
+      id: `${endpoint.name}/${model.id}`,
+      sdkId: `${endpoint.name}/${model.id}`,
+      provider: endpoint.name,
+      description: [PROVIDER_LABELS[endpoint.kind] + (host ? ` (${host})` : ""), model.description]
+        .filter(Boolean)
+        .join(" - "),
+    }));
+    return { endpoint, status: { ...baseStatus(endpoint, "connected"), model_count: catalog.length }, models: catalog };
+  } catch (error) {
+    return {
+      endpoint,
+      status: { ...baseStatus(endpoint, "error"), message: errorMessage(error) },
+      models: [],
+    };
+  }
+}
+
+function safeHost(url: string): string | undefined {
+  try {
+    return new URL(url).host;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveEndpoints(): Promise<ResolvedEndpoint[]> {
+  const resolved = new Map<string, ResolvedEndpoint>();
+  const add = (endpoint: ResolvedEndpoint) => {
+    if (!resolved.has(endpoint.name)) resolved.set(endpoint.name, endpoint);
+  };
+
+  if (cliProvider) {
+    try {
+      add(await resolveCliProvider(cliProvider));
+    } catch (error) {
+      add({ name: cliProviderName(cliProvider), kind: cliProvider.kind, detected: false, error: errorMessage(error) });
+    }
+  }
+  for (const endpoint of configured) add(await resolveConfigured(endpoint));
+
+  const has = (kind: ProviderKind) => [...resolved.values()].some((entry) => entry.kind === kind);
+  // The account the Copilot CLI is signed in with, unless an entry already uses it.
+  if (![...resolved.values()].some((entry) => entry.kind === "github-copilot" && !entry.account)) {
+    add({ name: "copilot", kind: "github-copilot", detected: true });
+  }
+  if (!has("openai") && process.env.OPENAI_API_KEY?.trim()) {
+    add({ name: "openai", kind: "openai", baseUrl: DEFAULT_BASE_URLS.openai, apiKey: process.env.OPENAI_API_KEY.trim(), detected: true });
+  }
+  if (!has("ollama")) {
+    add({ name: "ollama", kind: "ollama", baseUrl: DEFAULT_BASE_URLS.ollama, detected: true });
+  }
+  return [...resolved.values()];
+}
+
+async function resolveConfigured(endpoint: ProviderEndpoint): Promise<ResolvedEndpoint> {
+  const base: ResolvedEndpoint = { name: endpoint.name, kind: endpoint.kind, detected: false };
+  if (endpoint.kind === "github-copilot") {
+    if (!endpoint.account) return base;
+    let token = endpoint.token;
+    if (!token) {
+      try {
+        token = await resolveCopilotAccountToken(endpoint.account);
+      } catch {
+        // Discovery reports the missing token for this entry.
+      }
+    }
+    return { ...base, account: endpoint.account, ...(token ? { token } : {}) };
+  }
+  const envKey = KEY_ENV[endpoint.kind];
+  const apiKey = endpoint.api_key ?? (envKey ? process.env[envKey]?.trim() || undefined : undefined);
+  const baseUrl = (endpoint.base_url ?? DEFAULT_BASE_URLS[endpoint.kind])?.replace(/\/+$/, "");
+  return { ...base, ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}) };
+}
+
+async function resolveCliProvider(config: ProviderConfig): Promise<ResolvedEndpoint> {
+  const name = cliProviderName(config);
+  if (config.kind === "github-copilot") {
+    if (!config.copilot_account) return { name, kind: config.kind, detected: false };
+    const token = await resolveCopilotAccountToken(config.copilot_account);
+    return { name, kind: config.kind, account: config.copilot_account, token, detected: false };
+  }
+  return {
+    name,
+    kind: config.kind,
+    baseUrl: providerBaseUrl(config),
+    ...(providerApiKey(config) ? { apiKey: providerApiKey(config) } : {}),
+    detected: false,
+  };
+}
+
+// --- Credentials ----------------------------------------------------------------------------
+
+/** The GitHub token for `--copilot-account`: an explicit env var, then `gh auth`. */
+export async function resolveCopilotAccountToken(
+  login: string,
+  env: NodeJS.ProcessEnv = process.env,
+  ghToken: (login: string) => Promise<string> = ghAuthToken,
+): Promise<string> {
+  const envName = `CLAUDE_RS_GITHUB_TOKEN_${login.toUpperCase().replaceAll("-", "_")}`;
+  const fromEnv = env[envName]?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const token = (await ghToken(login)).trim();
+    if (token) return token;
+  } catch {
+    // Reported below with both options.
+  }
+  throw new Error(
+    `no GitHub token for account "${login}": run /provider key, set ${envName} or run \`gh auth login\` for that account`,
+  );
+}
+
+function ghAuthToken(login: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "gh",
+      ["auth", "token", "--hostname", "github.com", "--user", login],
+      { timeout: 10_000, windowsHide: true },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+  });
+}
+
+/** Resolve the API key of a BYOK provider from the environment variable named in the config. */
+export function providerApiKey(
+  config: ProviderConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const envName = config.api_key_env ?? KEY_ENV[config.kind];
+  if (!envName) return undefined;
+  const key = env[envName]?.trim();
+  if (!key) throw new Error(`set the ${envName} environment variable to the API key`);
+  return key;
+}
+
+export function providerBaseUrl(config: ProviderConfig): string {
+  const url = config.base_url ?? DEFAULT_BASE_URLS[config.kind];
+  if (!url) throw new Error("a base URL is required (--provider-base-url)");
+  return url.replace(/\/+$/, "");
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// --- Copilot SDK backend --------------------------------------------------------------------
+
+type CopilotSdk = typeof import("@microsoft/copilot-sdk");
+type CopilotClient = InstanceType<CopilotSdk["CopilotClient"]>;
+
+/**
+ * The SDK launches its bundled runtime unless COPILOT_CLI_PATH names another one; a value
+ * inherited from a Copilot CLI that started this app points at an incompatible launcher.
+ */
+function copilotRuntimeEnv(): Record<string, string | undefined> {
+  const { COPILOT_CLI_PATH: _ignored, ...env } = process.env;
+  return env;
+}
+
+async function listOpenAiModels(baseUrl: string, apiKey: string | undefined, timeoutMs: number): Promise<AvailableModel[]> {
+  const response = await fetch(`${baseUrl}/models`, {
+    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    throw new Error(response.status === 401 || response.status === 403
+      ? `the API key was refused (HTTP ${response.status})`
+      : `GET /models failed (HTTP ${response.status})`);
+  }
+  const body = asRecordOrNull(await response.json());
+  const data = Array.isArray(body?.data) ? body.data : [];
+  return data.flatMap((entry): AvailableModel[] => {
+    const record = asRecordOrNull(entry);
+    const id = typeof record?.id === "string" ? record.id : undefined;
+    if (!record || !id) return [];
+    const name = typeof record.name === "string" && record.name ? record.name : id;
+    const description = typeof record.description === "string" && record.description ? record.description : undefined;
+    return [{ id, display_name: name, ...(description ? { description } : {}), supports_effort: false, supported_effort_levels: [] }];
+  });
+}
+
+function createCopilotBackend(): ProviderBackend {
+  const clients = new Map<string, Promise<CopilotClient>>();
+
+  const client = (token: string | undefined): Promise<CopilotClient> => {
+    const key = token ?? "";
+    let started = clients.get(key);
+    if (!started) {
+      started = (async () => {
+        const sdk = await import("@microsoft/copilot-sdk");
+        const instance = new sdk.CopilotClient({
+          mode: "coding-agent",
+          runtime: sdk.RuntimeConnection.forSpawnedStdio({ env: copilotRuntimeEnv() }),
+          ...(token ? { github: { token, useLoggedInUser: false } } : {}),
+        } as ConstructorParameters<CopilotSdk["CopilotClient"]>[0]);
+        await instance.start();
+        return instance;
+      })();
+      clients.set(key, started);
+      started.catch(() => clients.delete(key));
+    }
+    return started;
+  };
+
+  return {
+    async copilotModels(endpoint) {
+      if (endpoint.account && !endpoint.token) {
+        await resolveCopilotAccountToken(endpoint.account);
+      }
+      const instance = await client(endpoint.token);
+      const auth = await instance.getAuthStatus();
+      if (!auth.isAuthenticated) {
+        throw new Error(endpoint.account
+          ? `GitHub account "${endpoint.account}" is not authorized for Copilot`
+          : "not signed in: run `copilot login`, or add an account with /provider add");
+      }
+      const models = (await instance.listModels()).map((model) => ({ id: model.id, name: model.name }));
+      return { login: auth.login ?? endpoint.account ?? "GitHub", models };
+    },
+    byokModels(endpoint) {
+      // Auto-detection probes a local server that is usually absent: fail fast.
+      return listOpenAiModels(endpoint.baseUrl as string, endpoint.apiKey, endpoint.detected ? 1_500 : 10_000);
+    },
+    async openSession(options) {
+      const instance = await client(options.copilot?.token);
+      const session = await instance.createSession({
+        model: options.model,
+        workingDirectory: options.cwd,
+        permissions: { onRequest: async (request: unknown) => options.onPermission(asRecordOrNull(request) ?? {}) },
+        events: { streaming: true },
+        ...(options.copilot ? {} : { github: { capi: { enabled: false } } }),
+        ...(options.byok.length > 0
+          ? {
+              inference: {
+                providers: options.byok.map(({ endpoint }) => ({
+                  name: endpoint.name,
+                  type: "openai",
+                  baseUrl: endpoint.baseUrl,
+                  // Chat Completions drops tool definitions on LibreChat's Agents API; Responses keeps them.
+                  wireApi: endpoint.kind === "openai" || endpoint.kind === "librechat" ? "responses" : "completions",
+                  ...(endpoint.apiKey ? { bearerToken: endpoint.apiKey } : { apiKey: "local" }),
+                })),
+                models: options.byok.flatMap(({ endpoint, models }) =>
+                  models.map((model) => ({
+                    id: model.sdkId.slice(endpoint.name.length + 1),
+                    provider: endpoint.name,
+                    name: model.display_name,
+                  }))),
+              },
+            }
+          : {}),
+      } as Parameters<CopilotClient["createSession"]>[0]);
+      return session as unknown as ProviderSessionHandle;
+    },
+    async shutdown() {
+      const started = [...clients.values()];
+      clients.clear();
+      await Promise.all(started.map(async (pending) => {
+        try {
+          await (await pending).stop();
+        } catch {
+          // Best-effort: the process is exiting.
+        }
+      }));
+    },
+  };
+}

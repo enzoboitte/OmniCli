@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AvailableModel, BridgeCommand, BridgeEventEnvelope, ProviderConfig } from "../types.js";
+import { emitSessionUpdate, replaceProtocolEventWriter, writeEvent } from "./events.js";
+import {
+  catalogReady,
+  providerApiKey,
+  resolveCopilotAccountToken,
+  setProviderBackendForTests,
+  type OpenSessionOptions,
+  type ProviderBackend,
+  type ProviderPermissionDecision,
+} from "./provider_catalog.js";
+import { handleProviderCommand, resetProviderSessionsForTests } from "./provider_session.js";
+
+interface FakeSession {
+  options: OpenSessionOptions;
+  emit: (event: { type: string; data?: unknown }) => void;
+  sent: string[];
+  models: string[];
+  aborted: number;
+  disconnected: boolean;
+  permission: (request: Record<string, unknown>) => Promise<ProviderPermissionDecision>;
+}
+
+function model(id: string, name: string): AvailableModel {
+  return { id, display_name: name, supports_effort: false, supported_effort_levels: [] };
+}
+
+function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] } {
+  const sessions: FakeSession[] = [];
+  const backend: ProviderBackend = {
+    async copilotModels() {
+      if (!copilotSignedIn) throw new Error("not signed in");
+      return { login: "me", models: [{ id: "gpt-x", name: "GPT X" }] };
+    },
+    async byokModels(endpoint) {
+      if (endpoint.kind === "librechat") return [model("agent_a", "Agent A")];
+      throw new Error("unreachable");
+    },
+    async openSession(options) {
+      let handler: (event: { type: string; data?: unknown }) => void = () => {};
+      const fake: FakeSession = {
+        options,
+        emit: (event) => handler(event),
+        sent: [],
+        models: [options.model],
+        aborted: 0,
+        disconnected: false,
+        permission: options.onPermission,
+      };
+      sessions.push(fake);
+      return {
+        on: (next) => {
+          handler = next;
+          return () => {};
+        },
+        send: async ({ prompt }) => fake.sent.push(prompt),
+        abort: async () => {
+          fake.aborted += 1;
+        },
+        setModel: async (id) => {
+          fake.models.push(id);
+        },
+        disconnect: async () => {
+          fake.disconnected = true;
+        },
+      };
+    },
+    async shutdown() {},
+  };
+  resetProviderSessionsForTests();
+  setProviderBackendForTests(backend);
+  return { sessions };
+}
+
+function captureEvents(t: test.TestContext): BridgeEventEnvelope[] {
+  const events: BridgeEventEnvelope[] = [];
+  const restoreWriter = replaceProtocolEventWriter((line) => events.push(JSON.parse(line)));
+  const previousKey = process.env.LIBRECHAT_API_KEY;
+  process.env.LIBRECHAT_API_KEY = "test-key";
+  t.after(async () => {
+    await handleProviderCommand({ command: "shutdown" });
+    restoreWriter();
+    if (previousKey === undefined) delete process.env.LIBRECHAT_API_KEY;
+    else process.env.LIBRECHAT_API_KEY = previousKey;
+    resetProviderSessionsForTests();
+    setProviderBackendForTests();
+  });
+  return events;
+}
+
+async function startProviderOnlySession(
+  t: test.TestContext,
+  permissionMode?: "bypassPermissions",
+): Promise<{ events: BridgeEventEnvelope[]; session: FakeSession; sessionId: string }> {
+  const { sessions } = installFakeBackend();
+  const events = captureEvents(t);
+  const provider: ProviderConfig = { kind: "librechat", model: "agent_a", base_url: "https://example.test/v1" };
+  assert.equal(
+    await handleProviderCommand({
+      command: "create_session",
+      cwd: process.cwd(),
+      launch_settings: { provider, ...(permissionMode ? { permission_mode: permissionMode } : {}) },
+    }),
+    true,
+  );
+  const connected = events.find((event) => event.event === "connected");
+  const session = sessions[0];
+  assert.ok(connected && session, "session connected");
+  assert.equal(session.options.model, "librechat/agent_a");
+  return { events, session, sessionId: connected.session_id as string };
+}
+
+function prompt(sessionId: string, messageUuid: string, text: string): Extract<BridgeCommand, { command: "prompt" }> {
+  return { command: "prompt", session_id: sessionId, message_uuid: messageUuid, chunks: [{ kind: "text", value: text }] };
+}
+
+function eventNames(events: BridgeEventEnvelope[]): string[] {
+  return events.map((event) =>
+    event.event === "session_update" ? `update:${(event.update as { type: string }).type}` : event.event,
+  );
+}
+
+test("a provider turn streams text and completes", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  events.length = 0;
+  await handleProviderCommand(prompt(sessionId, "m1", "Hello"));
+  assert.deepEqual(session.sent, ["Hello"]);
+  session.emit({ type: "assistant.message_delta", data: { messageId: "a1", deltaContent: "Hi" } });
+  session.emit({ type: "assistant.message", data: { messageId: "a1", content: "Hi" } });
+  session.emit({ type: "assistant.message", data: { messageId: "a2", content: " there" } });
+  session.emit({ type: "session.idle", data: {} });
+
+  assert.deepEqual(eventNames(events), [
+    "user_message_queued",
+    "user_message_started",
+    "update:session_status_update",
+    "update:agent_response_started",
+    "update:agent_message_chunk",
+    "update:agent_message_chunk",
+    "turn_complete",
+    "update:session_status_update",
+  ]);
+  const chunks = events
+    .filter((event) => (event.update as { type?: string } | undefined)?.type === "agent_message_chunk")
+    .map((event) => (event.update as { content: { text: string } }).content.text);
+  assert.deepEqual(chunks, ["Hi", " there"], "a streamed message is not repeated");
+});
+
+test("a provider error ends the turn with turn_error and starts the queued prompt", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  await handleProviderCommand(prompt(sessionId, "m1", "first"));
+  await handleProviderCommand(prompt(sessionId, "m2", "second"));
+  assert.deepEqual(session.sent, ["first"], "one turn at a time");
+  events.length = 0;
+  session.emit({ type: "session.error", data: { message: "401 Unauthorized" } });
+  session.emit({ type: "session.idle", data: {} });
+
+  const error = events.find((event) => event.event === "turn_error");
+  assert.equal(error?.message, "401 Unauthorized");
+  assert.equal(error?.queued_turn_count, 1);
+  assert.deepEqual(session.sent, ["first", "second"]);
+  assert.ok(events.some((event) => event.event === "user_message_started" && event.message_uuid === "m2"));
+});
+
+test("cancel aborts the active turn and drops queued prompts", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  await handleProviderCommand(prompt(sessionId, "m1", "first"));
+  await handleProviderCommand(prompt(sessionId, "m2", "second"));
+  events.length = 0;
+  await handleProviderCommand({ command: "cancel_turn", session_id: sessionId });
+  session.emit({ type: "session.idle", data: { aborted: true } });
+
+  assert.equal(session.aborted, 1);
+  assert.deepEqual(events.find((event) => event.event === "turn_interrupt_receipt")?.still_queued, ["m2"]);
+  assert.equal(events.find((event) => event.event === "turn_complete")?.terminal_reason, "aborted_streaming");
+  assert.deepEqual(session.sent, ["first"]);
+});
+
+test("permission requests round-trip through the app", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  events.length = 0;
+  const allowed = session.permission({ kind: "shell", toolCallId: "call-1", fullCommandText: "git status", intention: "Check status" });
+  const request = events.find((event) => event.event === "permission_request")?.request as {
+    tool_call: { tool_call_id: string; kind: string; title: string };
+  };
+  assert.equal(request.tool_call.tool_call_id, "call-1");
+  assert.equal(request.tool_call.kind, "execute");
+  assert.equal(request.tool_call.title, "git status");
+  await handleProviderCommand({ command: "permission_response", session_id: sessionId, tool_call_id: "call-1", outcome: { outcome: "selected", option_id: "allow_once" } });
+  assert.deepEqual(await allowed, { kind: "approve-once" });
+
+  const denied = session.permission({ kind: "write", toolCallId: "call-2", fileName: "a.txt", intention: "Edit a.txt" });
+  await handleProviderCommand({ command: "permission_response", session_id: sessionId, tool_call_id: "call-2", outcome: { outcome: "cancelled" } });
+  assert.equal((await denied).kind, "reject");
+});
+
+test("bypassPermissions approves without asking", async (t) => {
+  const { events, session } = await startProviderOnlySession(t, "bypassPermissions");
+  events.length = 0;
+  assert.deepEqual(await session.permission({ kind: "shell", toolCallId: "call-1" }), { kind: "approve-once" });
+  assert.equal(events.length, 0);
+});
+
+test("a provider without its key reports connection_failed", async (t) => {
+  installFakeBackend();
+  const events = captureEvents(t);
+  const previous = process.env.OPENAI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  t.after(() => {
+    if (previous !== undefined) process.env.OPENAI_API_KEY = previous;
+  });
+  await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { provider: { kind: "openai", model: "gpt-x" } } });
+  assert.deepEqual(eventNames(events), ["connection_failed"]);
+  assert.match(String(events[0]?.message), /^OpenAI: set the OPENAI_API_KEY/);
+});
+
+test("one session switches between Claude and provider models and shares the conversation", async (t) => {
+  const { sessions } = installFakeBackend();
+  const events = captureEvents(t);
+  await handleProviderCommand({
+    command: "configure_providers",
+    providers: [{ name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k" }],
+  });
+  await catalogReady();
+  assert.equal(await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: {} }), false);
+
+  // The Claude runtime connects: catalog models join its own.
+  writeEvent({
+    event: "connected",
+    session_id: "claude-1",
+    cwd: process.cwd(),
+    current_model: { resolved_id: "sonnet", display_name_short: "Sonnet", display_name_long: "Sonnet", supports_effort: false, supported_effort_levels: [], is_authoritative: true },
+    available_models: [model("sonnet", "Sonnet")],
+    mode: null,
+    fast_mode_state: "off",
+  });
+  const connected = events.find((event) => event.event === "connected");
+  assert.ok(connected);
+  assert.deepEqual(
+    (connected.available_models as AvailableModel[]).map((entry) => entry.id),
+    ["sonnet", "lc/agent_a", "copilot/gpt-x"],
+  );
+
+  // A Claude turn.
+  assert.equal(await handleProviderCommand(prompt("claude-1", "m1", "remember 42")), false);
+  emitSessionUpdate("claude-1", { type: "agent_message_chunk", content: { type: "text", text: "Noted." } });
+  writeEvent({ event: "turn_complete", session_id: "claude-1", queued_turn_count: 0 });
+
+  // Switch to LibreChat: the provider sees the Claude turn.
+  events.length = 0;
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "lc/agent_a" }), true);
+  const update = events.find((event) => (event.update as { type?: string } | undefined)?.type === "current_model_update");
+  assert.ok(update);
+  assert.equal((update.update as { current_model: { resolved_id: string } }).current_model.resolved_id, "lc/agent_a");
+  const providers = events.find((event) => (event.update as { type?: string } | undefined)?.type === "providers_update");
+  assert.ok(providers);
+  const statuses = (providers.update as { providers: Array<{ name: string; active: boolean }> }).providers;
+  assert.deepEqual(statuses.filter((status) => status.active).map((status) => status.name), ["lc"]);
+
+  const group = sessions[0];
+  assert.ok(group);
+  assert.equal(group.options.model, "lc/agent_a");
+  assert.equal(group.options.copilot?.name, "copilot", "the signed-in Copilot identity hosts the BYOK provider");
+  assert.equal(await handleProviderCommand(prompt("claude-1", "m2", "what number?")), true);
+  assert.match(group.sent[0] ?? "", /<conversation_context>[\s\S]*User: remember 42[\s\S]*Assistant \(claude\): Noted\.[\s\S]*<\/conversation_context>\n\nwhat number\?$/);
+  group.emit({ type: "assistant.message", data: { messageId: "a1", content: "It is 42." } });
+  group.emit({ type: "session.idle", data: {} });
+
+  // Copilot models live in the same SDK session: a native switch keeps its history.
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "copilot/gpt-x" }), true);
+  assert.equal(sessions.length, 1);
+  assert.deepEqual(group.models, ["lc/agent_a", "gpt-x"]);
+  assert.equal(await handleProviderCommand(prompt("claude-1", "m3", "again?")), true);
+  assert.equal(group.sent[1], "again?", "nothing to replay inside the same SDK session");
+  group.emit({ type: "session.idle", data: {} });
+
+  // Back to Claude: it receives only the turns it missed.
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "sonnet" }), false);
+  const claudePrompt = prompt("claude-1", "m4", "and now?");
+  assert.equal(await handleProviderCommand(claudePrompt), false);
+  const injected = claudePrompt.chunks[0]?.value as string;
+  assert.match(injected, /User: what number\?/);
+  assert.match(injected, /Assistant \(lc\/agent_a\): It is 42\./);
+  assert.doesNotMatch(injected, /remember 42/);
+  assert.equal(claudePrompt.chunks[1]?.value, "and now?");
+});
+
+test("provider keys and account tokens come from the environment", async () => {
+  assert.equal(providerApiKey({ kind: "librechat", model: "a" }, { LIBRECHAT_API_KEY: " k " }), "k");
+  assert.equal(providerApiKey({ kind: "openai", model: "a", api_key_env: "MY_KEY" }, { MY_KEY: "x" }), "x");
+  assert.throws(() => providerApiKey({ kind: "openai", model: "a" }, {}), /OPENAI_API_KEY/);
+  assert.equal(providerApiKey({ kind: "ollama", model: "a" }, {}), undefined);
+
+  assert.equal(
+    await resolveCopilotAccountToken("work-account", { CLAUDE_RS_GITHUB_TOKEN_WORK_ACCOUNT: "tok" }, async () => "gh"),
+    "tok",
+  );
+  assert.equal(await resolveCopilotAccountToken("me", {}, async () => "gh-token\n"), "gh-token");
+  await assert.rejects(
+    resolveCopilotAccountToken("me", {}, async () => {
+      throw new Error("not logged in");
+    }),
+    /CLAUDE_RS_GITHUB_TOKEN_ME/,
+  );
+});
