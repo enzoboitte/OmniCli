@@ -35,7 +35,7 @@ For step-by-step use of resume, fork, export, copy and Git review, see [Work wit
 | `/login` | `/login` | Run Claude CLI authentication and reconnect the session. |
 | `/logout` | `/logout` | Run Claude CLI logout and clear the active authenticated session. |
 | `/mode` | `/mode <id>` | Switch to a mode advertised by the active session. |
-| `/model` | `/model [id]` | Switch to a model from any connected provider; the conversation continues. Without an id, list every provider's models. |
+| `/model` | `/model` | Open the picker of every connected provider's models; Enter switches to the highlighted model, the conversation continues and the choice is restored at the next start. |
 | `/providers` | `/providers` | List connected AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat). |
 | `/provider` | `/provider <add <name> <kind> [url\|github-login]\|key <name>\|remove <name>\|refresh>` | Connect, re-key, disconnect or refresh AI providers; keys go to the OS keychain. |
 | `/new-session` | `/new-session` | Start a fresh bridge session in the current folder. |

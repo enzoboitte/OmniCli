@@ -456,6 +456,7 @@ fn handle_session_update(
         }
         model::SessionUpdate::ProvidersUpdate(providers) => {
             app.sdk_inventory.providers = providers;
+            app.sync_welcome_snapshot();
         }
         model::SessionUpdate::ModeStateUpdate(mode) => {
             let mode_changed =
@@ -475,6 +476,7 @@ fn handle_session_update(
             let next_display_long = update.current_model.display_name_long.clone();
             let pending_ack_before = format!("{:?}", app.turn.pending_command_ack);
             app.session_runtime.current_model = Some(update.current_model);
+            app.sync_welcome_snapshot();
             if app.slash.is_visible() {
                 super::slash::sync_with_cursor(app);
             }

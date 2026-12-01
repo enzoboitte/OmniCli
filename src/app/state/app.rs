@@ -27,6 +27,8 @@ pub struct App {
     pub(crate) settings_home_override: Option<PathBuf>,
     /// Name of the provider whose API key or token the next submission is; never echoed.
     pub(crate) provider_secret_prompt: Option<String>,
+    /// The step of the interactive `/providers` menu.
+    pub(crate) provider_wizard: Option<crate::app::slash::ProviderWizard>,
     /// The session that already received the model saved by `/model`.
     pub(crate) saved_model_session: Option<String>,
     pub transcript: Transcript,
@@ -254,6 +256,7 @@ impl App {
             trust: TrustState::default(),
             settings_home_override: None,
             provider_secret_prompt: None,
+            provider_wizard: None,
             saved_model_session: None,
             transcript: Transcript::default(),
             session_runtime: SessionRuntimeState::test_default(),

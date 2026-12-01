@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `/providers`, `/provider …` and the `/model` listing: AI providers managed from inside the app.
+//! Provider actions behind the interactive `/providers` menu, and the `/model` listing.
 
 use super::{push_system_message, require_connection};
 use crate::agent::model::{AvailableModel, ProviderStatus};
@@ -11,13 +11,11 @@ use crate::app::{App, SystemSeverity};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-const KINDS_HINT: &str = "copilot, openai, ollama, llama-cpp, librechat";
-
 fn store(app: &App) -> Option<PathBuf> {
     providers::store_path(app.global_settings_path.as_deref())
 }
 
-fn info(app: &mut App, markdown: &str) {
+pub(super) fn info(app: &mut App, markdown: &str) {
     push_submission_feedback(app, SystemSeverity::Info, markdown);
 }
 
@@ -38,7 +36,7 @@ fn status_text(status: &ProviderStatus) -> String {
     }
 }
 
-fn kind_label(kind: ProviderKind) -> &'static str {
+pub(super) fn kind_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::GithubCopilot => "GitHub Copilot",
         ProviderKind::OpenAi => "OpenAI",
@@ -48,10 +46,19 @@ fn kind_label(kind: ProviderKind) -> &'static str {
     }
 }
 
-pub(super) fn handle_providers_submit(app: &mut App) -> bool {
+pub(super) fn kind_token(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::GithubCopilot => "copilot",
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::Ollama => "ollama",
+        ProviderKind::LlamaCpp => "llama-cpp",
+        ProviderKind::LibreChat => "librechat",
+    }
+}
+
+pub(super) fn show_providers(app: &mut App) {
     let markdown = providers_markdown(app);
     info(app, &markdown);
-    true
 }
 
 fn providers_markdown(app: &App) -> String {
@@ -102,15 +109,12 @@ fn providers_markdown(app: &App) -> String {
         }
     }
     markdown.push_str(
-        "\nUse `/model` to list every model, `/provider add <name> <kind> [url|github-login]` to connect another provider or GitHub account (kinds: ",
+        "\nPick an entry in the menu: add an account, or select one to change its key, URL or login, or remove it. `/model` switches between every provider's models.\n",
     );
-    markdown.push_str(KINDS_HINT);
-    markdown
-        .push_str("), `/provider key <name>`, `/provider remove <name>` or `/provider refresh`.\n");
     markdown
 }
 
-fn load_saved(app: &App) -> Vec<SavedProvider> {
+pub(super) fn load_saved(app: &App) -> Vec<SavedProvider> {
     providers::load(store(app).as_deref())
 }
 
@@ -202,47 +206,24 @@ fn models_markdown(app: &App) -> String {
             cell(&model.id)
         );
     }
-    markdown
-        .push_str("\nSwitch with `/model <id>`; the conversation continues with the new model.\n");
+    markdown.push_str("\nOpen `/model` and pick a model; the conversation continues with it.\n");
     markdown
 }
 
-pub(super) fn handle_provider_submit(app: &mut App, args: &[&str]) -> bool {
-    match args {
-        ["add", name, kind] => add_provider(app, name, kind, None),
-        ["add", name, kind, target] => add_provider(app, name, kind, Some(target)),
-        ["key", name] => request_secret(app, name),
-        ["remove", name] => remove_provider(app, name),
-        ["refresh"] => {
-            if push_endpoints(app) {
-                info(app, "Reconnecting providers; `/providers` shows their state.");
-            }
-            true
-        }
-        _ => unreachable!("validated /provider arguments"),
-    }
-}
-
-fn add_provider(app: &mut App, name: &str, kind: &str, target: Option<&str>) -> bool {
+pub(super) fn add_provider(app: &mut App, name: &str, kind: &str, target: Option<&str>) -> bool {
     if let Err(error) = providers::validate_name(name) {
         push_system_message(app, format!("Invalid provider name \"{name}\": {error}."));
         return true;
     }
     let Some(kind) = providers::parse_kind(kind) else {
-        push_system_message(
-            app,
-            format!("Unknown provider kind \"{kind}\". Use one of: {KINDS_HINT}."),
-        );
+        push_system_message(app, format!("Unknown provider kind \"{kind}\"."));
         return true;
     };
     let target = target.map(str::to_owned);
     let (base_url, account) = match kind {
         ProviderKind::GithubCopilot => (None, target),
         ProviderKind::LibreChat if target.is_none() => {
-            push_system_message(
-                app,
-                "LibreChat needs its Agents API URL, e.g. `/provider add librechat librechat https://chat.example.com/api/agents/v1`.",
-            );
+            push_system_message(app, "LibreChat needs its Agents API URL.");
             return true;
         }
         _ => {
@@ -285,11 +266,11 @@ fn add_provider(app: &mut App, name: &str, kind: &str, target: Option<&str>) -> 
     true
 }
 
-fn request_secret(app: &mut App, name: &str) -> bool {
+pub(super) fn request_secret(app: &mut App, name: &str) -> bool {
     let Some(provider) = load_saved(app).into_iter().find(|provider| provider.name == name) else {
         push_system_message(
             app,
-            format!("No saved provider \"{name}\". Add it first with `/provider add`."),
+            format!("No saved provider \"{name}\". Add it first from `/providers`."),
         );
         return true;
     };
@@ -302,25 +283,25 @@ fn request_secret(app: &mut App, name: &str) -> bool {
     info(
         app,
         &format!(
-            "Paste the {what} for `{}` and press Enter. The input is hidden and the key is stored in the OS keychain; type a `/` command to cancel.",
+            "Paste the {what} for `{}` and press Enter. The input is hidden and the key is stored in the OS keychain; type `/` to cancel.",
             provider.name
         ),
     );
     true
 }
 
-/// Store the key typed after `/provider key`, then reconnect the providers.
+/// Store the key typed in the hidden prompt, then reconnect the providers.
 pub(crate) fn store_provider_secret(app: &mut App, name: &str, secret: &str) {
     if let Err(error) = providers::set_secret(name, secret) {
         push_system_message(app, format!("Key not saved: {error}."));
         return;
     }
     if push_endpoints(app) {
-        info(app, &format!("Key saved for `{name}`. Connecting; `/providers` shows the result."));
+        info(app, &format!("Key saved for `{name}`. Connecting; `/providers` shows its state."));
     }
 }
 
-fn remove_provider(app: &mut App, name: &str) -> bool {
+pub(super) fn remove_provider(app: &mut App, name: &str) -> bool {
     let store = store(app);
     let mut saved = providers::load(store.as_deref());
     let Some(index) = saved.iter().position(|provider| provider.name == name) else {
@@ -350,7 +331,7 @@ fn remove_provider(app: &mut App, name: &str) -> bool {
 }
 
 /// Send the saved providers to the bridge, which rediscovers models in the background.
-fn push_endpoints(app: &mut App) -> bool {
+pub(super) fn push_endpoints(app: &mut App) -> bool {
     let Some(conn) = require_connection(app, "Saved; providers connect when the session starts.")
     else {
         return false;
@@ -423,7 +404,7 @@ mod tests {
         let (mut app, mut rx) = app_with_connection();
         app.global_settings_path = Some(home.path().join("settings.json"));
 
-        submit(&mut app, "/provider add local ollama http://gpu:11434/v1");
+        add_provider(&mut app, "local", "ollama", Some("http://gpu:11434/v1"));
         let saved = load_saved(&app);
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].kind, ProviderKind::Ollama);
@@ -435,7 +416,7 @@ mod tests {
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].name, "local");
 
-        submit(&mut app, "/provider remove local");
+        remove_provider(&mut app, "local");
         assert!(load_saved(&app).is_empty());
         let Ok(envelope) = rx.try_recv() else { panic!("configure_providers sent") };
         assert!(
@@ -448,18 +429,18 @@ mod tests {
         let home = tempfile::tempdir().expect("config dir");
         let (mut app, mut rx) = app_with_connection();
         app.global_settings_path = Some(home.path().join("settings.json"));
-        for input in [
-            "/provider add claude ollama",
-            "/provider add a/b ollama",
-            "/provider add x gemini",
-            "/provider add lc librechat",
-            "/provider add o openai not-a-url",
+        for (name, kind, target) in [
+            ("claude", "ollama", None),
+            ("a/b", "ollama", None),
+            ("x", "gemini", None),
+            ("lc", "librechat", None),
+            ("o", "openai", Some("not-a-url")),
         ] {
-            submit(&mut app, input);
-            assert!(load_saved(&app).is_empty(), "{input}");
+            add_provider(&mut app, name, kind, target);
+            assert!(load_saved(&app).is_empty(), "{name}");
         }
         assert!(rx.try_recv().is_err());
-        submit(&mut app, "/provider key missing");
+        request_secret(&mut app, "missing");
         assert!(app.provider_secret_prompt.is_none());
     }
 
@@ -511,7 +492,7 @@ mod tests {
             }],
         )
         .expect("save");
-        submit(&mut app, "/provider key lc");
+        request_secret(&mut app, "lc");
         assert_eq!(app.provider_secret_prompt.as_deref(), Some("lc"));
         submit(&mut app, "/providers");
         assert!(app.provider_secret_prompt.is_none());

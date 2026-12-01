@@ -12,15 +12,22 @@ impl App {
         self.insert_message_tracked(0, self.build_welcome_message());
     }
 
+    /// The model in use and the provider that serves it, shown in the welcome header.
     #[must_use]
-    fn welcome_subscription_display(&self) -> &str {
-        self.session_runtime
-            .account_info
-            .as_ref()
-            .and_then(|account| account.subscription_type.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("-")
+    fn welcome_subscription_display(&self) -> String {
+        let Some(model) = self.session_runtime.current_model.as_ref() else {
+            return "-".to_owned();
+        };
+        let id = model.catalog_id.as_deref().unwrap_or(&model.resolved_id);
+        let provider = id
+            .split_once('/')
+            .and_then(|(prefix, _)| {
+                self.sdk_inventory.providers.iter().find(|status| status.name == prefix)
+            })
+            .map_or("Claude", |status| status.label.as_str());
+        let name = model.display_name_long.trim();
+        let name = if name.is_empty() { model.resolved_id.as_str() } else { name };
+        format!("{name} · {provider}")
     }
 
     #[must_use]
@@ -46,7 +53,7 @@ impl App {
         let session_id = self.welcome_session_id_display();
         ChatMessage::welcome(
             env!("CARGO_PKG_VERSION"),
-            subscription,
+            &subscription,
             self.welcome_cwd_display(),
             &session_id,
         )
@@ -71,7 +78,7 @@ impl App {
     /// Update the welcome message with the latest session/account snapshot.
     pub fn sync_welcome_snapshot(&mut self) {
         let version = env!("CARGO_PKG_VERSION");
-        let subscription = self.welcome_subscription_display().to_owned();
+        let subscription = self.welcome_subscription_display();
         let cwd = self.welcome_cwd_display().to_owned();
         let session_id = self.welcome_session_id_display();
         let Some(first) = self.transcript.messages.first() else {

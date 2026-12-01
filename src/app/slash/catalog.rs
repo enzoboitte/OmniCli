@@ -32,7 +32,6 @@ pub(crate) enum AppSlashCommand {
     Mode,
     Model,
     Providers,
-    Provider,
     NewSession,
     Resume,
     Rewind,
@@ -85,13 +84,6 @@ pub(crate) const DOCS_TOPICS: &[SlashArgSpec] = &[
     },
     SlashArgSpec { value: "commands", description: "Show app and SDK slash commands" },
     SlashArgSpec { value: "agents", description: "Show advertised subagents" },
-];
-
-pub(crate) const PROVIDER_ACTIONS: &[SlashArgSpec] = &[
-    SlashArgSpec { value: "add", description: "Connect a provider or a GitHub account" },
-    SlashArgSpec { value: "key", description: "Enter a provider's API key or GitHub token" },
-    SlashArgSpec { value: "remove", description: "Disconnect a provider and forget its key" },
-    SlashArgSpec { value: "refresh", description: "Reconnect providers and reload their models" },
 ];
 
 pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
@@ -309,26 +301,18 @@ pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
     AppSlashCommandSpec {
         command: AppSlashCommand::Model,
         name: "/model",
-        usage: "Usage: /model [id]",
+        usage: "Usage: /model",
         short_description: "Set session model",
-        long_description: "Switch to one of the models advertised by the active session, from any connected provider; the conversation continues. Without an id, list the models of every provider.",
+        long_description: "Open the picker of the models advertised by the active session, from every connected provider; Enter switches to the highlighted model, the conversation continues and the choice is restored at the next start.",
         args: NO_ARGS,
     },
     AppSlashCommandSpec {
         command: AppSlashCommand::Providers,
         name: "/providers",
         usage: "Usage: /providers",
-        short_description: "List AI providers",
-        long_description: "List the connected AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat) with their state and model count.",
+        short_description: "Manage AI providers and accounts",
+        long_description: "Show the AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat) and open a menu to add, edit or remove accounts. Keys and tokens are kept in the OS keychain.",
         args: NO_ARGS,
-    },
-    AppSlashCommandSpec {
-        command: AppSlashCommand::Provider,
-        name: "/provider",
-        usage: "Usage: /provider <add <name> <kind> [url|github-login] | key <name> | remove <name> | refresh>",
-        short_description: "Manage AI providers",
-        long_description: "Add, remove or refresh AI provider connections. Kinds: copilot, openai, ollama, llama-cpp, librechat. Keys and tokens are kept in the OS keychain.",
-        args: PROVIDER_ACTIONS,
     },
     AppSlashCommandSpec {
         command: AppSlashCommand::NewSession,
@@ -407,7 +391,6 @@ impl AppSlashCommand {
             Self::Mode => "/mode",
             Self::Model => "/model",
             Self::Providers => "/providers",
-            Self::Provider => "/provider",
             Self::NewSession => "/new-session",
             Self::Resume => "/resume",
             Self::Rewind => "/rewind",
@@ -449,6 +432,7 @@ impl AppSlashCommand {
                     SubmissionClass::Invalid
                 }
             }
+            Self::Providers if args.len() <= 1 => SubmissionClass::Informational,
             Self::Copy | Self::Providers => {
                 if args.is_empty() {
                     SubmissionClass::Informational
@@ -497,7 +481,6 @@ impl AppSlashCommand {
                     SubmissionClass::Invalid
                 }
             }
-            Self::Provider => provider_submission_class(args),
             Self::Ultracode => match args {
                 ["status"] => SubmissionClass::Informational,
                 ["on" | "off"] => SubmissionClass::TurnExclusive,
@@ -525,13 +508,4 @@ impl AppSlashCommand {
 
 pub(crate) fn command_spec(name: &str) -> Option<&'static AppSlashCommandSpec> {
     APP_SLASH_COMMANDS.iter().find(|spec| spec.name == name)
-}
-
-fn provider_submission_class(args: &[&str]) -> SubmissionClass {
-    match args {
-        ["add", _, _] | ["add", _, _, _] | ["key" | "remove", _] | ["refresh"] => {
-            SubmissionClass::Informational
-        }
-        _ => SubmissionClass::Invalid,
-    }
 }

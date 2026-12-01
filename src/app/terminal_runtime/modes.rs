@@ -3,7 +3,9 @@
 use super::chat_terminal::NativeTerminalIo;
 use super::panic_hook::restore_once;
 use crossterm::cursor::{Hide, SetCursorStyle, Show};
-use crossterm::event::{DisableFocusChange, EnableFocusChange};
+use crossterm::event::{
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -108,6 +110,8 @@ impl<I: ModeIo> TerminalModes<I> {
                 }
                 TerminalModeAction::EnableFocusChange => self.io.command(EnableFocusChange),
                 TerminalModeAction::DisableFocusChange => self.io.command(DisableFocusChange),
+                TerminalModeAction::EnableMouseCapture => self.io.command(EnableMouseCapture),
+                TerminalModeAction::DisableMouseCapture => self.io.command(DisableMouseCapture),
                 TerminalModeAction::HideCursor => self.io.command(Hide),
                 TerminalModeAction::ShowCursor => self.io.command(Show),
                 TerminalModeAction::SetBlinkingBarCursor => {
@@ -163,6 +167,8 @@ pub(super) enum TerminalModeAction {
     LeaveAlternateScreen,
     EnableFocusChange,
     DisableFocusChange,
+    EnableMouseCapture,
+    DisableMouseCapture,
     HideCursor,
     ShowCursor,
     SetBlinkingBarCursor,
@@ -180,6 +186,8 @@ const CHAT_STARTUP_ACTIONS: &[TerminalModeAction] = &[
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     TerminalModeAction::PushKeyboardEnhancement,
     TerminalModeAction::EnableFocusChange,
+    // The wheel scrolls the conversation inside the app so the prompt stays in place.
+    TerminalModeAction::EnableMouseCapture,
     TerminalModeAction::DisableLineWrap,
     TerminalModeAction::SetBlinkingBarCursor,
     TerminalModeAction::ShowCursor,
@@ -203,6 +211,7 @@ const SHUTDOWN_RESTORE_ACTIONS: &[TerminalModeAction] = &[
     TerminalModeAction::RestoreDefaultCursorShape,
     TerminalModeAction::ShowCursor,
     TerminalModeAction::EnableLineWrap,
+    TerminalModeAction::DisableMouseCapture,
     TerminalModeAction::DisableFocusChange,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     TerminalModeAction::PopKeyboardEnhancement,
@@ -213,6 +222,7 @@ const RELEASE_TO_CHILD_ACTIONS: &[TerminalModeAction] = &[
     TerminalModeAction::RestoreDefaultCursorShape,
     TerminalModeAction::ShowCursor,
     TerminalModeAction::EnableLineWrap,
+    TerminalModeAction::DisableMouseCapture,
     TerminalModeAction::DisableFocusChange,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     TerminalModeAction::PopKeyboardEnhancement,

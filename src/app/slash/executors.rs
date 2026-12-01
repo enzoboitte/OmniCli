@@ -75,8 +75,10 @@ pub(crate) fn try_handle_submission(app: &mut App, submission: &ResolvedSubmissi
             super::provider_commands::handle_model_list_submit(app)
         }
         AppSlashCommand::Model => handle_model_submit(app, &args),
-        AppSlashCommand::Providers => super::provider_commands::handle_providers_submit(app),
-        AppSlashCommand::Provider => super::provider_commands::handle_provider_submit(app, &args),
+        AppSlashCommand::Providers => match args.as_slice() {
+            [choice] => super::provider_wizard::choose(app, choice),
+            _ => super::provider_wizard::open(app),
+        },
         AppSlashCommand::NewSession => handle_new_session_submit(app),
         AppSlashCommand::Resume => handle_resume_submit(app),
         AppSlashCommand::Rewind => handle_rewind_submit(app, &args),

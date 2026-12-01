@@ -183,7 +183,7 @@ fn welcome_values_ready(welcome: &WelcomeBlock) -> bool {
 const FERRIS_LEFT_PADDING: &str = "  ";
 const FERRIS_TEXT_GAP: usize = 2;
 const MIN_INLINE_FIELD_VALUE_WIDTH: usize = 8;
-const WELCOME_FIELD_LABELS: &[&str] = &["Version", "Subscription", "Cwd", "Session ID", "Tips"];
+const WELCOME_FIELD_LABELS: &[&str] = &["Version", "Model", "Cwd", "Session ID", "Tips"];
 
 pub(crate) fn overview_lines(
     block: &WelcomeBlock,
@@ -238,7 +238,7 @@ fn overview_text_rows(
     let dim = Style::default().fg(theme::DIM);
     let mut rows = Vec::new();
     rows.extend(welcome_field_lines("Version", &block.version, dim, width));
-    rows.extend(welcome_field_lines("Subscription", subscription_value, subscription_style, width));
+    rows.extend(welcome_field_lines("Model", subscription_value, subscription_style, width));
     rows.extend(welcome_field_lines("Cwd", &block.cwd, dim, width));
     rows.extend(welcome_field_lines("Session ID", session_value, dim, width));
     rows.push(Line::default());
@@ -323,7 +323,7 @@ mod tests {
     }
 
     fn field_region(rows: &[String], label: &str) -> (usize, Vec<String>) {
-        let labels = ["Version:", "Subscription:", "Cwd:", "Session ID:", "Tips:"];
+        let labels = ["Version:", "Model:", "Cwd:", "Session ID:", "Tips:"];
         let start = rows.iter().position(|row| row.contains(label)).expect("field label");
         let column = rows[start].find(label).unwrap();
         let end = rows[start + 1..]
@@ -379,7 +379,7 @@ mod tests {
                 .collect::<Vec<_>>();
             for (label, expected) in [
                 ("Version:", "8.7.6"),
-                ("Subscription:", expected_subscription),
+                ("Model:", expected_subscription),
                 ("Cwd:", "/workspace/cedar"),
                 ("Session ID:", expected_session),
             ] {

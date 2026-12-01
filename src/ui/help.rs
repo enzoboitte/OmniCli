@@ -46,7 +46,7 @@ fn build_key_help_items(app: &App) -> Vec<(String, String)> {
     if app.turn.compaction.is_active() {
         items.push(("Status".to_owned(), "Compacting context".to_owned()));
     }
-    items.push(("Mouse wheel".to_owned(), "Scroll terminal history".to_owned()));
+    items.push(("Mouse wheel".to_owned(), "Scroll the conversation".to_owned()));
     if context == KeyContext::ChatInput {
         items.push(("Paste".to_owned(), "Insert text".to_owned()));
     }

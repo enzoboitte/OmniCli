@@ -101,8 +101,7 @@ Without `--provider`, a Claude session also reaches every connected AI provider.
 | Command | Effect |
 | --- | --- |
 | `/providers` | List providers and accounts with their state, model count and which one is active. |
-| `/model` | List the models of every provider (Claude, Copilot accounts, OpenAI, Ollama, llama.cpp, LibreChat). |
-| `/model <id>` | Switch model; provider models are named `<provider>/<model>`. The conversation continues: the new model receives the earlier exchanges as context. |
+| `/model` + Enter | Open the interactive picker listing the models of every provider (Claude, Copilot accounts, OpenAI, Ollama, llama.cpp, LibreChat); pick one with the arrows and Enter. The conversation continues with the new model, and the choice is restored at the next start. |
 | `/provider add <name> <kind> [url\|github-login]` | Save a provider. Kinds: `copilot`, `openai`, `ollama`, `llama-cpp`, `librechat`. A URL is required for LibreChat, optional for the others; for `copilot` the argument is a GitHub login. |
 | `/provider key <name>` | Enter the API key or GitHub token; the input is hidden and the secret goes to the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service). |
 | `/provider remove <name>` | Forget a provider and its key. |
@@ -111,7 +110,7 @@ Without `--provider`, a Claude session also reaches every connected AI provider.
 ```text
 /provider add michelin librechat https://chat.michelin.com/api/agents/v1
 /provider add work copilot my-work-login
-/model michelin/<AGENT_ID>
+/model
 ```
 
 Saved providers (without secrets) live in `providers.json` next to the app settings. The GitHub account logged in with `copilot login`, `OPENAI_API_KEY` and a local Ollama server are detected automatically. A provider in error stays listed in `/providers` with its message. Switching models is refused while a provider turn is running.

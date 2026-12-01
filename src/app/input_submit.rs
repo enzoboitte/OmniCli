@@ -20,6 +20,10 @@ pub(super) fn submit_input(app: &mut App) {
             return;
         }
     }
+    if slash::take_typed_value(app) {
+        return;
+    }
+    slash::forget_unless_providers(app, &app.input.text());
 
     // Dismiss any open mention dropdown
     app.mention = None;
@@ -116,6 +120,7 @@ fn dispatch_submission(
 ) {
     if slash::try_handle_submission(app, &submission) {
         app.input.clear();
+        slash::reopen_picker(app);
         return;
     }
     dispatch_prompt_turn(app, &submission.into_text(), inline_pastes);

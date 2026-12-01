@@ -14,6 +14,7 @@ mod completion;
 mod executors;
 mod navigation;
 mod provider_commands;
+mod provider_wizard;
 
 use super::{
     App, AppStatus, ChatMessage, MessageBlock, MessageRole, SystemSeverity, TextBlock,
@@ -33,6 +34,8 @@ pub(crate) use executors::{request_effort_change, request_mode_change, try_handl
 pub use navigation::{confirm_selection, move_down, move_up, prepare_submit, sync_with_cursor};
 pub(crate) use navigation::{dismiss, request_completion};
 pub(crate) use provider_commands::{restore_saved_model, store_provider_secret};
+pub(crate) use provider_wizard::ProviderWizard;
+pub(crate) use provider_wizard::{forget_unless_providers, reopen_picker, take_typed_value};
 
 #[derive(Debug, Clone)]
 pub struct SlashCandidate {

@@ -125,6 +125,7 @@ pub(in crate::app) fn create_app_with_settings_and_home(
         trust: trust::TrustState::default(),
         settings_home_override: home_override,
         provider_secret_prompt: None,
+        provider_wizard: None,
         saved_model_session: None,
         transcript: Transcript::new(vec![super::ChatMessage::welcome(
             env!("CARGO_PKG_VERSION"),
