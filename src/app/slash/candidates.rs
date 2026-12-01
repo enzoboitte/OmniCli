@@ -151,7 +151,6 @@ fn is_builtin_variable_input_command(command_name: &str) -> bool {
                     | AppSlashCommand::Effort
                     | AppSlashCommand::Mode
                     | AppSlashCommand::Model
-                    | AppSlashCommand::Providers
                     | AppSlashCommand::Rewind
             )
     })
@@ -326,7 +325,6 @@ pub(super) fn argument_candidates(
     match command_name {
         "/docs" | "/ultracode" | "/thinking" | "/fast" => static_argument_candidates(command_name),
         "/agent" => agent_argument_candidates(app),
-        "/providers" => super::provider_wizard::candidates(app),
         "/effort" => effort_argument_candidates(app),
         "/rewind" => {
             if arg_index == 1 {
@@ -477,11 +475,8 @@ pub(super) fn build_slash_state(
         SlashContext::Argument { command, arg_index, .. } => {
             // App validation owns whether an argument is required. SDK hints
             // are opaque help text; they never impose local arity rules.
-            // `/model` and `/providers` are menus: their picker opens on its own.
-            let requires_arguments = command_spec(command).is_some_and(|spec| {
-                matches!(spec.command, AppSlashCommand::Model | AppSlashCommand::Providers)
-                    || spec.command.submission_class(&[]) == SubmissionClass::Invalid
-            });
+            let requires_arguments = command_spec(command)
+                .is_some_and(|spec| spec.command.submission_class(&[]) == SubmissionClass::Invalid);
             if request == CompletionRequest::Automatic && !requires_arguments {
                 return None;
             }

@@ -6,6 +6,7 @@ import type {
   ProviderKind,
   ProviderStatus,
 } from "../types.js";
+import { EFFORT_LEVELS } from "../types.js";
 import { asRecordOrNull } from "./shared.js";
 
 /** A model of the catalog: `id` is what the app selects, `sdkId` what the Copilot runtime selects. */
@@ -44,8 +45,15 @@ export interface ProviderSessionHandle {
   on(handler: (event: { type: string; data?: unknown }) => void): () => void;
   send(options: { prompt: string; attachments?: Array<{ type: "blob"; data: string; mimeType: string }> }): Promise<unknown>;
   abort(): Promise<unknown>;
-  setModel(model: string): Promise<unknown>;
+  setModel(model: string, options?: { reasoningEffort?: string }): Promise<unknown>;
   disconnect(): Promise<unknown>;
+  sendAndWait?(options: { prompt: string }, timeout?: number): Promise<{ data?: { content?: string } } | undefined>;
+  /** Copilot SDK session RPCs; absent in tests. */
+  rpc?: {
+    history?: { compact?: (params?: { customInstructions?: string; trigger?: "manual" }) => Promise<{ success: boolean; tokensRemoved: number; messagesRemoved: number }> };
+    quota?: { get?: () => Promise<{ snapshots: Record<string, { isUnlimitedEntitlement: boolean; remainingPercentage: number; resetDateEpochMs?: number } | undefined> }> };
+    mcp?: { list?: () => Promise<{ servers: Array<{ name: string; status: string; error?: string }> }> };
+  };
 }
 
 export type ProviderPermissionDecision =
@@ -59,12 +67,30 @@ export interface OpenSessionOptions {
   model: string;
   cwd: string;
   onPermission: (request: Record<string, unknown>) => Promise<ProviderPermissionDecision>;
+  /** Skill roots of the Claude configuration. */
+  skillDirectories?: string[];
+  /** MCP servers of the Claude configuration, in the Copilot SDK format. */
+  mcpServers?: Record<string, unknown>;
+  reasoningEffort?: string;
+  /** Answers the model's `ask_user` questions; omitted, the tool is unavailable. */
+  onUserInput?: (request: ProviderUserInputRequest) => Promise<ProviderUserInputResponse>;
+}
+
+export interface ProviderUserInputRequest {
+  question: string;
+  choices?: string[];
+  allowFreeform?: boolean;
+}
+
+export interface ProviderUserInputResponse {
+  answer: string;
+  wasFreeform: boolean;
 }
 
 /** The runtime that serves provider models; the Copilot SDK in production, a fake in tests. */
 export interface ProviderBackend {
   /** The signed-in login and models of a Copilot identity; throws when it cannot serve models. */
-  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string }> }>;
+  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string; efforts?: string[] }> }>;
   /** The models of an OpenAI-compatible endpoint; throws when it is unreachable or refuses the key. */
   byokModels(endpoint: ResolvedEndpoint): Promise<AvailableModel[]>;
   openSession(options: OpenSessionOptions): Promise<ProviderSessionHandle>;
@@ -197,6 +223,13 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
+const REASONING_MODEL = /^(o\d|gpt-5|gpt-6)/i;
+
+function effortSupport(efforts: string[]): Pick<CatalogModel, "supports_effort" | "supported_effort_levels"> {
+  const levels = EFFORT_LEVELS.filter((level) => efforts.includes(level));
+  return { supports_effort: levels.length > 0, supported_effort_levels: levels };
+}
+
 function baseStatus(endpoint: ResolvedEndpoint, state: ProviderStatus["state"]): Omit<ProviderStatus, "active"> {
   return {
     name: endpoint.name,
@@ -222,8 +255,7 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
         provider: endpoint.name,
         display_name: model.name || model.id,
         description: `${PROVIDER_LABELS[endpoint.kind]} (${login})`,
-        supports_effort: false,
-        supported_effort_levels: [],
+        ...effortSupport(model.efforts ?? []),
       }));
       return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
     }
@@ -235,6 +267,7 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
     const host = endpoint.baseUrl ? safeHost(endpoint.baseUrl) : undefined;
     const catalog = listed.map((model): CatalogModel => ({
       ...model,
+      ...(REASONING_MODEL.test(model.id) || endpoint.kind === "librechat" ? effortSupport(["low", "medium", "high"]) : {}),
       id: `${endpoint.name}/${model.id}`,
       sdkId: `${endpoint.name}/${model.id}`,
       provider: endpoint.name,
@@ -333,7 +366,7 @@ export async function resolveCopilotAccountToken(
   env: NodeJS.ProcessEnv = process.env,
   ghToken: (login: string) => Promise<string> = ghAuthToken,
 ): Promise<string> {
-  const envName = `CLAUDE_RS_GITHUB_TOKEN_${login.toUpperCase().replaceAll("-", "_")}`;
+  const envName = `OMNICLI_GITHUB_TOKEN_${login.toUpperCase().replaceAll("-", "_")}`;
   const fromEnv = env[envName]?.trim();
   if (fromEnv) return fromEnv;
   try {
@@ -451,7 +484,11 @@ function createCopilotBackend(): ProviderBackend {
           ? `GitHub account "${endpoint.account}" is not authorized for Copilot`
           : "not signed in: run `copilot login`, or add an account with /provider add");
       }
-      const models = (await instance.listModels()).map((model) => ({ id: model.id, name: model.name }));
+      const models = (await instance.listModels()).map((model) => ({
+        id: model.id,
+        name: model.name,
+        efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
+      }));
       return { login: auth.login ?? endpoint.account ?? "GitHub", models };
     },
     byokModels(endpoint) {
@@ -462,9 +499,23 @@ function createCopilotBackend(): ProviderBackend {
       const instance = await client(options.copilot?.token);
       const session = await instance.createSession({
         model: options.model,
+        ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
         workingDirectory: options.cwd,
+        ...(options.skillDirectories && options.skillDirectories.length > 0 ? { skills: { directories: options.skillDirectories } } : {}),
+        ...(options.mcpServers && Object.keys(options.mcpServers).length > 0 ? { mcp: { servers: options.mcpServers } } : {}),
         permissions: { onRequest: async (request: unknown) => options.onPermission(asRecordOrNull(request) ?? {}) },
         events: { streaming: true },
+        ...(options.onUserInput
+          ? {
+              interaction: {
+                onUserInputRequest: (request: ProviderUserInputRequest) => (options.onUserInput as NonNullable<OpenSessionOptions["onUserInput"]>)({
+                  question: request.question,
+                  ...(request.choices ? { choices: request.choices } : {}),
+                  ...(request.allowFreeform !== undefined ? { allowFreeform: request.allowFreeform } : {}),
+                }),
+              },
+            }
+          : {}),
         ...(options.copilot ? {} : { github: { capi: { enabled: false } } }),
         ...(options.byok.length > 0
           ? {

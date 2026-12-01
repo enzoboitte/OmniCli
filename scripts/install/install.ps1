@@ -18,9 +18,9 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $RepoOwner = "srothgan"
-$RepoName = "claude-code-rust"
+$RepoName = "omni-code-cli"
 $RepoSlug = "$RepoOwner/$RepoName"
-$RootPackage = "claude-code-rust"
+$RootPackage = "omni-code-cli"
 $DownloadRetryCount = 3
 $DownloadConnectTimeoutSeconds = 30
 $DownloadLowSpeedBytesPerSecond = 1024
@@ -40,7 +40,7 @@ Options:
   -NoModifyPath          Do not update the user PATH.
   -Verify                Show download diagnostics and run strict runtime
                          diagnostics after install.
-  -Run                   Start claude-rs after a successful install.
+  -Run                   Start omnicli after a successful install.
   -RemoveNpm             Remove an existing global npm install when found.
   -KeepNpm               Keep an existing global npm install without prompting.
   -Uninstall             Remove the script install layout and user PATH entry.
@@ -48,17 +48,17 @@ Options:
   -Help                  Show this help.
 
 Environment:
-  CLAUDE_RS_RELEASE
-  CLAUDE_RS_INSTALL_DIR
-  CLAUDE_RS_NON_INTERACTIVE
-  CLAUDE_RS_NO_MODIFY_PATH
-  CLAUDE_RS_VERIFY
-  CLAUDE_RS_RUN
-  CLAUDE_RS_REMOVE_NPM
-  CLAUDE_RS_KEEP_NPM
-  CLAUDE_RS_UNINSTALL
-  CLAUDE_RS_UPDATE
-  CLAUDE_RS_UPDATE_PARENT_PID
+  OMNICLI_RELEASE
+  OMNICLI_INSTALL_DIR
+  OMNICLI_NON_INTERACTIVE
+  OMNICLI_NO_MODIFY_PATH
+  OMNICLI_VERIFY
+  OMNICLI_RUN
+  OMNICLI_REMOVE_NPM
+  OMNICLI_KEEP_NPM
+  OMNICLI_UNINSTALL
+  OMNICLI_UPDATE
+  OMNICLI_UPDATE_PARENT_PID
 "@
 }
 
@@ -74,49 +74,49 @@ function Test-TruthyEnv {
 }
 
 if (-not $PSBoundParameters.ContainsKey("Release") -or [string]::IsNullOrWhiteSpace($Release)) {
-    $Release = if ($env:CLAUDE_RS_RELEASE) { $env:CLAUDE_RS_RELEASE } else { "latest" }
+    $Release = if ($env:OMNICLI_RELEASE) { $env:OMNICLI_RELEASE } else { "latest" }
 }
 
 if (-not $PSBoundParameters.ContainsKey("InstallDir") -or [string]::IsNullOrWhiteSpace($InstallDir)) {
-    if ($env:CLAUDE_RS_INSTALL_DIR) {
-        $InstallDir = $env:CLAUDE_RS_INSTALL_DIR
+    if ($env:OMNICLI_INSTALL_DIR) {
+        $InstallDir = $env:OMNICLI_INSTALL_DIR
     } else {
         $localAppData = if ($env:LOCALAPPDATA) {
             $env:LOCALAPPDATA
         } else {
             [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         }
-        $InstallDir = Join-Path $localAppData "Programs\claude-rs"
+        $InstallDir = Join-Path $localAppData "Programs\omnicli"
     }
 }
 
-$NonInteractive = Test-TruthyEnv "CLAUDE_RS_NON_INTERACTIVE"
+$NonInteractive = Test-TruthyEnv "OMNICLI_NON_INTERACTIVE"
 if ($env:CI) {
     $NonInteractive = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_NO_MODIFY_PATH") {
+if (Test-TruthyEnv "OMNICLI_NO_MODIFY_PATH") {
     $NoModifyPath = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_VERIFY") {
+if (Test-TruthyEnv "OMNICLI_VERIFY") {
     $Verify = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_RUN") {
+if (Test-TruthyEnv "OMNICLI_RUN") {
     $Run = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_REMOVE_NPM") {
+if (Test-TruthyEnv "OMNICLI_REMOVE_NPM") {
     $RemoveNpm = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_KEEP_NPM") {
+if (Test-TruthyEnv "OMNICLI_KEEP_NPM") {
     $KeepNpm = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_UNINSTALL") {
+if (Test-TruthyEnv "OMNICLI_UNINSTALL") {
     $Uninstall = $true
 }
-if (Test-TruthyEnv "CLAUDE_RS_UPDATE") {
+if (Test-TruthyEnv "OMNICLI_UPDATE") {
     $Update = $true
 }
-if (-not $PSBoundParameters.ContainsKey("UpdateParentProcessId") -and $env:CLAUDE_RS_UPDATE_PARENT_PID) {
-    $UpdateParentProcessId = [int]$env:CLAUDE_RS_UPDATE_PARENT_PID
+if (-not $PSBoundParameters.ContainsKey("UpdateParentProcessId") -and $env:OMNICLI_UPDATE_PARENT_PID) {
+    $UpdateParentProcessId = [int]$env:OMNICLI_UPDATE_PARENT_PID
 }
 if ($Update -and $Uninstall) {
     throw "-Update and -Uninstall cannot be used together"
@@ -447,10 +447,10 @@ function Write-Intro {
     $script:InstallerFrameOpen = $true
     Write-InstallerText -Text "$($Glyph.BarStart)  " -Color DarkGray -NoNewline
     if ($UseColor) {
-        Write-Host " claude-rs " -ForegroundColor Black -BackgroundColor Cyan -NoNewline
+        Write-Host " omnicli " -ForegroundColor Black -BackgroundColor Cyan -NoNewline
         Write-InstallerText -Text " $Name" -Color DarkGray
     } else {
-        Write-InstallerText -Text "claude-rs $Name"
+        Write-InstallerText -Text "omnicli $Name"
     }
     Write-InstallerGutter
 }
@@ -526,7 +526,7 @@ function Format-DownloadBytes {
 function Format-DownloadDiagnostic {
     param([string]$StatsLine)
 
-    $prefix = "__CLAUDE_RS_DOWNLOAD_STATS__"
+    $prefix = "__OMNICLI_DOWNLOAD_STATS__"
     if ([string]::IsNullOrWhiteSpace($StatsLine) -or
         -not $StatsLine.StartsWith($prefix, [StringComparison]::Ordinal)) {
         return $null
@@ -732,7 +732,7 @@ function Invoke-ArchiveDownload {
         $totalBytes = Get-DownloadContentLength -HeadersPath $headersPath
     }
 
-    $statsFormat = "__CLAUDE_RS_DOWNLOAD_STATS__%{http_code}\t%{size_download}\t%{speed_download}\t%{time_total}"
+    $statsFormat = "__OMNICLI_DOWNLOAD_STATS__%{http_code}\t%{size_download}\t%{speed_download}\t%{time_total}"
     $configLines = @(
         "fail",
         "location",
@@ -798,7 +798,7 @@ function Invoke-ArchiveDownload {
         $detail = @()
         if ($Verify) {
             $statsLine = @($curlOutput -split "\r?\n" | Where-Object {
-                $_.StartsWith("__CLAUDE_RS_DOWNLOAD_STATS__", [StringComparison]::Ordinal)
+                $_.StartsWith("__OMNICLI_DOWNLOAD_STATS__", [StringComparison]::Ordinal)
             } | Select-Object -Last 1)
             if ($statsLine.Count -gt 0) {
                 $diagnostic = Format-DownloadDiagnostic -StatsLine "$($statsLine[0])"
@@ -976,7 +976,7 @@ function Write-ReleaseAdvisories {
         return
     }
     foreach ($summary in $summaries) {
-        Write-WarnLine "Known issue in claude-rs ${Version}: $summary"
+        Write-WarnLine "Known issue in omnicli ${Version}: $summary"
     }
 }
 
@@ -1004,8 +1004,8 @@ function Assert-NoReparsePoints {
 function Assert-RequiredFiles {
     param([string]$AppRoot)
     $requiredFiles = @(
-        "claude-rs.exe",
-        "claude-rs-bridge-bun.exe",
+        "omnicli.exe",
+        "omnicli-bridge-bun.exe",
         "package.json",
         "THIRD-PARTY-NOTICES.md",
         "agent-sdk\package.json",
@@ -1024,13 +1024,13 @@ function Assert-RequiredFiles {
 function Acquire-InstallLock {
     param([string]$InstallParent)
     New-Item -ItemType Directory -Path $InstallParent -Force | Out-Null
-    $lockPath = Join-Path $InstallParent ".claude-rs-install.lock"
+    $lockPath = Join-Path $InstallParent ".omnicli-install.lock"
     try {
         # DeleteOnClose removes the lock file when it is released, even when
         # the installer exits abnormally.
         return New-Object System.IO.FileStream($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::DeleteOnClose)
     } catch {
-        Fail "another claude-rs installer appears to be running: $lockPath"
+        Fail "another omnicli installer appears to be running: $lockPath"
     }
 }
 
@@ -1054,12 +1054,12 @@ function Replace-AppDirectory {
                 if ($UpdateParentProcessId -gt 0) {
                     try {
                         Start-BackupCleanup -BackupPath $backup -ParentProcessId $UpdateParentProcessId
-                        Write-Ok "Scheduled old install cleanup after claude-rs exits"
+                        Write-Ok "Scheduled old install cleanup after omnicli exits"
                     } catch {
                         Write-WarnLine "Updated successfully, but could not schedule cleanup of $backup"
                     }
                 } else {
-                    Write-WarnLine "Updated successfully. Remove the old install backup after claude-rs exits: $backup"
+                    Write-WarnLine "Updated successfully. Remove the old install backup after omnicli exits: $backup"
                 }
             }
         }
@@ -1075,9 +1075,9 @@ function Start-BackupCleanup {
     param([string]$BackupPath, [int]$ParentProcessId)
     $workerScript = @'
 $ErrorActionPreference = "SilentlyContinue"
-$parentId = [int]$env:CLAUDE_RS_CLEANUP_PARENT_PID
+$parentId = [int]$env:OMNICLI_CLEANUP_PARENT_PID
 Wait-Process -Id $parentId -ErrorAction SilentlyContinue
-$backup = $env:CLAUDE_RS_CLEANUP_BACKUP
+$backup = $env:OMNICLI_CLEANUP_BACKUP
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
     Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path -LiteralPath $backup)) {
@@ -1093,8 +1093,8 @@ for ($attempt = 0; $attempt -lt 20; $attempt++) {
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-    $startInfo.EnvironmentVariables["CLAUDE_RS_CLEANUP_PARENT_PID"] = [string]$ParentProcessId
-    $startInfo.EnvironmentVariables["CLAUDE_RS_CLEANUP_BACKUP"] = $BackupPath
+    $startInfo.EnvironmentVariables["OMNICLI_CLEANUP_PARENT_PID"] = [string]$ParentProcessId
+    $startInfo.EnvironmentVariables["OMNICLI_CLEANUP_BACKUP"] = $BackupPath
     $worker = [System.Diagnostics.Process]::Start($startInfo)
     if (-not $worker) {
         throw "could not start update cleanup worker"
@@ -1112,10 +1112,10 @@ function Get-ScriptInstallInfo {
     if (-not (Test-Path -LiteralPath $packageJsonPath -PathType Leaf)) {
         return $null
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $Path "claude-rs.exe") -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "omnicli.exe") -PathType Leaf)) {
         return $null
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $Path "claude-rs-bridge-bun.exe") -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "omnicli-bridge-bun.exe") -PathType Leaf)) {
         return $null
     }
 
@@ -1152,7 +1152,7 @@ function Confirm-SameVersionReinstall {
     if ($Yes) {
         return $true
     }
-    return Confirm-DefaultNo "claude-rs $Version is already installed at $InstallDir. Reinstall the same version?"
+    return Confirm-DefaultNo "omnicli $Version is already installed at $InstallDir. Reinstall the same version?"
 }
 
 function Get-NpmCommand {
@@ -1241,7 +1241,7 @@ function Resolve-NpmInstallChoice {
         return
     }
 
-    if (-not $KeepNpm -and -not $Yes -and (Confirm-DefaultNo "Uninstall this npm installation of claude-rs?")) {
+    if (-not $KeepNpm -and -not $Yes -and (Confirm-DefaultNo "Uninstall this npm installation of omnicli?")) {
         Remove-NpmInstall -NpmInstall $npmInstall
         return
     }
@@ -1394,18 +1394,18 @@ function Prepend-ProcessPath {
 
 function Invoke-InstalledClaudeRs {
     param([string[]]$CommandArgs)
-    $installedExe = Join-Path $InstallDir "claude-rs.exe"
+    $installedExe = Join-Path $InstallDir "omnicli.exe"
     & $installedExe @CommandArgs
 }
 
 function Assert-InstalledCommand {
     $versionOutput = (Invoke-InstalledClaudeRs @("--version") | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($versionOutput)) {
-        Fail "installed claude-rs did not run successfully"
+        Fail "installed omnicli did not run successfully"
     }
     Invoke-InstalledClaudeRs @("--help") | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Fail "installed claude-rs help check failed"
+        Fail "installed omnicli help check failed"
     }
     Complete-InstallerProgress "Verified $versionOutput"
 }
@@ -1453,11 +1453,11 @@ function Warn-OtherClaudeRsCommands {
     param([string]$ExpectedCommand)
     $expectedPath = Get-NormalizedPath -Path $ExpectedCommand
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $commands = @(Get-Command "claude-rs" -All -ErrorAction SilentlyContinue)
+    $commands = @(Get-Command "omnicli" -All -ErrorAction SilentlyContinue)
     foreach ($command in $commands) {
         if ($command.CommandType -ne [System.Management.Automation.CommandTypes]::Application -and
             $command.CommandType -ne [System.Management.Automation.CommandTypes]::ExternalScript) {
-            Write-WarnLine "A $($command.CommandType) named claude-rs takes precedence over the installed command" -Detail "Check its definition with: Get-Command claude-rs -All"
+            Write-WarnLine "A $($command.CommandType) named omnicli takes precedence over the installed command" -Detail "Check its definition with: Get-Command omnicli -All"
             continue
         }
         # Command discovery is a snapshot; an earlier cleanup may have removed
@@ -1483,7 +1483,7 @@ function Warn-OtherClaudeRsCommands {
                 }
             }
         } else {
-            Write-WarnLine "Another claude-rs is also on PATH: $candidatePath" -Detail @(
+            Write-WarnLine "Another omnicli is also on PATH: $candidatePath" -Detail @(
                 "Current installation: $expectedPath",
                 "Check PATH order or remove that copy using the tool that installed it."
             )
@@ -1498,7 +1498,7 @@ function Uninstall-ScriptInstall {
     $lock = Acquire-InstallLock -InstallParent $installParent
     try {
         if ((Test-Path -LiteralPath $Directory) -and -not (Test-ScriptInstallDirectory -Path $Directory)) {
-            Write-WarnLine "Not removing $Directory because it does not look like a claude-rs script install"
+            Write-WarnLine "Not removing $Directory because it does not look like a omnicli script install"
             return
         }
         if (Remove-UserPath -Directory $Directory) {
@@ -1515,7 +1515,7 @@ function Uninstall-ScriptInstall {
 }
 
 $flowLabel = if ($Uninstall) { "Uninstall" } elseif ($Update) { "Update" } else { "Installation" }
-$tempDir = Join-Path ([IO.Path]::GetTempPath()) "claude-rs-install-$PID"
+$tempDir = Join-Path ([IO.Path]::GetTempPath()) "omnicli-install-$PID"
 $lockStream = $null
 $pathChanged = $false
 $sameVersionReinstallApproved = $false
@@ -1533,7 +1533,7 @@ try {
     if ($Update) {
         Write-Intro "updater"
         if (-not (Test-ScriptInstallDirectory -Path $InstallDir)) {
-            Fail "-Update requires an existing claude-rs script install: $InstallDir"
+            Fail "-Update requires an existing omnicli script install: $InstallDir"
         }
     } else {
         Write-Intro "installer"
@@ -1565,9 +1565,9 @@ try {
         } elseif ([string]::Equals($existingInstall.Version, $selectedVersion, [StringComparison]::Ordinal)) {
             if (Confirm-SameVersionReinstall -Version $selectedVersion) {
                 $sameVersionReinstallApproved = $true
-                Write-Info "Reinstalling claude-rs $selectedVersion"
+                Write-Info "Reinstalling omnicli $selectedVersion"
             } else {
-                Write-Outro "claude-rs $selectedVersion is already installed; no changes made"
+                Write-Outro "omnicli $selectedVersion is already installed; no changes made"
                 return
             }
         }
@@ -1617,7 +1617,7 @@ try {
         if ($lockedInstall -and
             -not [string]::IsNullOrWhiteSpace($lockedInstall.Version) -and
             [string]::Equals($lockedInstall.Version, $selectedVersion, [StringComparison]::Ordinal)) {
-            Write-Outro "claude-rs $selectedVersion was installed by another installer; no changes made"
+            Write-Outro "omnicli $selectedVersion was installed by another installer; no changes made"
             return
         }
     }
@@ -1647,7 +1647,7 @@ try {
 
     # Only offer to remove an existing npm install after the script install
     # has fully succeeded, so a failed install never leaves the user without
-    # claude-rs.
+    # omnicli.
     # Release the completed installation's lock before optional cleanup of
     # another copy, which can share the same parent directory.
     $lockStream.Dispose()
@@ -1656,21 +1656,21 @@ try {
         Resolve-NpmInstallChoice
     }
 
-    $expectedCommand = Join-Path $InstallDir "claude-rs.exe"
+    $expectedCommand = Join-Path $InstallDir "omnicli.exe"
     Warn-OtherClaudeRsCommands -ExpectedCommand $expectedCommand
 
     if ($Update) {
-        Write-Outro "claude-rs is updated. Start claude-rs again to use v$selectedVersion."
-    } elseif ($Run -or ((-not $Yes) -and (Confirm-DefaultNo "Start claude-rs now?"))) {
-        Write-Outro "claude-rs $selectedVersion is installed"
+        Write-Outro "omnicli is updated. Start omnicli again to use v$selectedVersion."
+    } elseif ($Run -or ((-not $Yes) -and (Confirm-DefaultNo "Start omnicli now?"))) {
+        Write-Outro "omnicli $selectedVersion is installed"
         Invoke-InstalledClaudeRs @()
     } else {
         if ($NoModifyPath) {
-            Write-Note "Next steps" @("Run claude-rs directly:", "  $expectedCommand")
+            Write-Note "Next steps" @("Run omnicli directly:", "  $expectedCommand")
         } else {
-            Write-Note "Next steps" @("Start a new shell, then run:", "  claude-rs")
+            Write-Note "Next steps" @("Start a new shell, then run:", "  omnicli")
         }
-        Write-Outro "claude-rs $selectedVersion is installed"
+        Write-Outro "omnicli $selectedVersion is installed"
     }
 } catch {
     $failed = $true

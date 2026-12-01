@@ -2,9 +2,9 @@
 set -eu
 
 repo_owner="srothgan"
-repo_name="claude-code-rust"
+repo_name="omni-code-cli"
 repo_slug="$repo_owner/$repo_name"
-root_package="claude-code-rust"
+root_package="omni-code-cli"
 download_retry_count=3
 download_connect_timeout_seconds=30
 download_low_speed_bytes_per_second=1024
@@ -12,9 +12,9 @@ download_low_speed_time_seconds=30
 release_advisories_url="https://raw.githubusercontent.com/$repo_slug/main/scripts/install/release-advisories.json"
 release_advisories_timeout_seconds=10
 
-release="${CLAUDE_RS_RELEASE:-latest}"
-install_dir="${CLAUDE_RS_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/claude-rs}"
-bin_dir="${CLAUDE_RS_BIN_DIR:-$HOME/.local/bin}"
+release="${OMNICLI_RELEASE:-latest}"
+install_dir="${OMNICLI_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omnicli}"
+bin_dir="${OMNICLI_BIN_DIR:-$HOME/.local/bin}"
 yes=0
 non_interactive=0
 no_modify_path=0
@@ -26,28 +26,28 @@ uninstall=0
 update=0
 path_updated=0
 
-case "${CLAUDE_RS_NON_INTERACTIVE:-}" in
+case "${OMNICLI_NON_INTERACTIVE:-}" in
   1 | true | TRUE | yes | YES) non_interactive=1 ;;
 esac
-case "${CLAUDE_RS_NO_MODIFY_PATH:-}" in
+case "${OMNICLI_NO_MODIFY_PATH:-}" in
   1 | true | TRUE | yes | YES) no_modify_path=1 ;;
 esac
-case "${CLAUDE_RS_VERIFY:-}" in
+case "${OMNICLI_VERIFY:-}" in
   1 | true | TRUE | yes | YES) verify=1 ;;
 esac
-case "${CLAUDE_RS_RUN:-}" in
+case "${OMNICLI_RUN:-}" in
   1 | true | TRUE | yes | YES) run_after_install=1 ;;
 esac
-case "${CLAUDE_RS_REMOVE_NPM:-}" in
+case "${OMNICLI_REMOVE_NPM:-}" in
   1 | true | TRUE | yes | YES) remove_npm=1 ;;
 esac
-case "${CLAUDE_RS_KEEP_NPM:-}" in
+case "${OMNICLI_KEEP_NPM:-}" in
   1 | true | TRUE | yes | YES) keep_npm=1 ;;
 esac
-case "${CLAUDE_RS_UNINSTALL:-}" in
+case "${OMNICLI_UNINSTALL:-}" in
   1 | true | TRUE | yes | YES) uninstall=1 ;;
 esac
-case "${CLAUDE_RS_UPDATE:-}" in
+case "${OMNICLI_UPDATE:-}" in
   1 | true | TRUE | yes | YES) update=1 ;;
 esac
 if [ -n "${CI:-}" ]; then
@@ -61,14 +61,14 @@ Usage: install.sh [options]
 Options:
   --release <version>       Release tag or version. Defaults to latest.
   --install-dir <dir>       App install directory.
-  --bin-dir <dir>           Directory for the claude-rs launcher.
+  --bin-dir <dir>           Directory for the omnicli launcher.
   --yes, -y                 Reinstall the selected version when already installed;
                             accept safe prompts; optional prompts are skipped.
   --non-interactive         Do not prompt.
   --no-modify-path          Do not update shell profile PATH.
   --verify                  Show download diagnostics and run strict runtime
                             diagnostics after install.
-  --run                     Start claude-rs after a successful install.
+  --run                     Start omnicli after a successful install.
   --remove-npm              Remove an existing global npm install when found.
   --keep-npm                Keep an existing global npm install without prompting.
   --uninstall               Remove the script install layout and managed PATH block.
@@ -76,17 +76,17 @@ Options:
   --help                    Show this help.
 
 Environment:
-  CLAUDE_RS_RELEASE
-  CLAUDE_RS_INSTALL_DIR
-  CLAUDE_RS_BIN_DIR
-  CLAUDE_RS_NON_INTERACTIVE
-  CLAUDE_RS_NO_MODIFY_PATH
-  CLAUDE_RS_VERIFY
-  CLAUDE_RS_RUN
-  CLAUDE_RS_REMOVE_NPM
-  CLAUDE_RS_KEEP_NPM
-  CLAUDE_RS_UNINSTALL
-  CLAUDE_RS_UPDATE
+  OMNICLI_RELEASE
+  OMNICLI_INSTALL_DIR
+  OMNICLI_BIN_DIR
+  OMNICLI_NON_INTERACTIVE
+  OMNICLI_NO_MODIFY_PATH
+  OMNICLI_VERIFY
+  OMNICLI_RUN
+  OMNICLI_REMOVE_NPM
+  OMNICLI_KEEP_NPM
+  OMNICLI_UNINSTALL
+  OMNICLI_UPDATE
 EOF
 }
 
@@ -340,9 +340,9 @@ entry() {
 intro() {
   frame_open=1
   if [ -n "$badge" ]; then
-    printf '%s%s%s  %s claude-rs %s %s%s%s\n' "$gray" "$s_bar_start" "$reset" "$badge" "$reset" "$dim" "$1" "$reset"
+    printf '%s%s%s  %s omnicli %s %s%s%s\n' "$gray" "$s_bar_start" "$reset" "$badge" "$reset" "$dim" "$1" "$reset"
   else
-    printf '%s  claude-rs %s\n' "$s_bar_start" "$1"
+    printf '%s  omnicli %s\n' "$s_bar_start" "$1"
   fi
   gutter
 }
@@ -565,7 +565,7 @@ format_download_bytes() {
 
 # Prints the --verify detail line for curl's tab-separated transfer stats.
 format_download_diagnostic() {
-  download_stats="${1#__CLAUDE_RS_DOWNLOAD_STATS__}"
+  download_stats="${1#__OMNICLI_DOWNLOAD_STATS__}"
   saved_ifs="$IFS"
   IFS="$tab_char"
   # shellcheck disable=SC2086 # curl's tab-separated fields are intentionally split.
@@ -752,7 +752,7 @@ download_archive() {
       total_bytes="$(download_content_length "$headers_path")"
     fi
 
-    curl_stats_format='__CLAUDE_RS_DOWNLOAD_STATS__%{http_code}\t%{size_download}\t%{speed_download}\t%{time_total}'
+    curl_stats_format='__OMNICLI_DOWNLOAD_STATS__%{http_code}\t%{size_download}\t%{speed_download}\t%{time_total}'
     curl --fail --location \
       --retry "$download_retry_count" \
       --connect-timeout "$download_connect_timeout_seconds" \
@@ -969,12 +969,12 @@ validate_extracted_app() {
 
 acquire_lock() {
   parent="$1"
-  lock_dir="$parent/.claude-rs-install.lock"
+  lock_dir="$parent/.omnicli-install.lock"
   if mkdir "$lock_dir" 2>/dev/null; then
     printf '%s\n' "$lock_dir"
     return
   fi
-  die "another claude-rs installer appears to be running: $lock_dir (remove this directory if no installer is running)"
+  die "another omnicli installer appears to be running: $lock_dir (remove this directory if no installer is running)"
 }
 
 replace_app_dir() {
@@ -1002,7 +1002,7 @@ launcher_contents() {
 
 write_launcher() {
   mkdir -p "$bin_dir"
-  launcher="$bin_dir/claude-rs"
+  launcher="$bin_dir/omnicli"
   tmp_launcher="$launcher.tmp.$$"
   app_binary="$install_dir/$binary_name"
   launcher_contents "$app_binary" > "$tmp_launcher"
@@ -1025,7 +1025,7 @@ install_man_pages() {
   [ -d "$manual_dir" ] || return 0
   link_dir="$(man_link_dir)"
   mkdir -p "$link_dir"
-  for manual in "$manual_dir"/claude-rs*.1; do
+  for manual in "$manual_dir"/omnicli*.1; do
     [ -f "$manual" ] || continue
     destination="$link_dir/$(basename "$manual")"
     if [ -e "$destination" ] || [ -L "$destination" ]; then
@@ -1039,11 +1039,11 @@ install_man_pages() {
 remove_man_pages_if_owned() {
   link_dir="$(man_link_dir "${2:-$bin_dir}")"
   source_dir="$(man_source_dir "${1:-$install_dir}")"
-  for destination in "$link_dir"/claude-rs*.1; do
+  for destination in "$link_dir"/omnicli*.1; do
     [ -L "$destination" ] || continue
     target="$(readlink "$destination")"
     case "$target" in
-      "$source_dir/"claude-rs*.1) rm -f "$destination" ;;
+      "$source_dir/"omnicli*.1) rm -f "$destination" ;;
     esac
   done
 }
@@ -1083,7 +1083,7 @@ resolve_npm_install_choice() {
   fi
 
   if [ "$keep_npm" -eq 0 ] && [ "$yes" -eq 0 ] &&
-    confirm_default_no "Uninstall this npm installation of claude-rs?"
+    confirm_default_no "Uninstall this npm installation of omnicli?"
   then
     remove_npm_install
     return
@@ -1096,9 +1096,9 @@ is_script_install_dir() {
   app="$1"
   [ -d "$app" ] || return 1
   [ -f "$app/package.json" ] || return 1
-  [ -f "$app/claude-rs" ] || return 1
-  [ -f "$app/claude-rs-bridge-bun" ] || return 1
-  grep -q '"name"[ 	]*:[ 	]*"claude-code-rust"' "$app/package.json" 2>/dev/null
+  [ -f "$app/omnicli" ] || return 1
+  [ -f "$app/omnicli-bridge-bun" ] || return 1
+  grep -q '"name"[ 	]*:[ 	]*"omni-code-cli"' "$app/package.json" 2>/dev/null
 }
 
 script_install_version() {
@@ -1178,7 +1178,7 @@ warn_release_advisories() {
   matching_release_advisories "$advisories_file" "$advisory_version" \
     > "$advisory_matches_file" 2>/dev/null || return 0
   while IFS= read -r advisory_summary; do
-    warn "Known issue in claude-rs $advisory_version: $advisory_summary"
+    warn "Known issue in omnicli $advisory_version: $advisory_summary"
   done < "$advisory_matches_file"
 }
 
@@ -1190,7 +1190,7 @@ approve_same_version_reinstall() {
   if [ "$yes" -eq 1 ]; then
     return 0
   fi
-  confirm_default_no "claude-rs $selected_version is already installed at $install_dir. Reinstall the same version?"
+  confirm_default_no "omnicli $selected_version is already installed at $install_dir. Reinstall the same version?"
 }
 
 guard_same_version_before_download() {
@@ -1206,11 +1206,11 @@ guard_same_version_before_download() {
 
   if approve_same_version_reinstall "$selected_version"; then
     same_version_reinstall_approved=1
-    info "Reinstalling claude-rs $selected_version"
+    info "Reinstalling omnicli $selected_version"
     return 0
   fi
 
-  outro "claude-rs $selected_version is already installed; no changes made"
+  outro "omnicli $selected_version is already installed; no changes made"
   exit 0
 }
 
@@ -1223,13 +1223,13 @@ stop_if_selected_version_became_installed() {
   [ -n "$installed_version" ] || return 0
   [ "$installed_version" = "$selected_version" ] || return 0
 
-  outro "claude-rs $selected_version was installed by another installer; no changes made"
+  outro "omnicli $selected_version was installed by another installer; no changes made"
   exit 0
 }
 
 remove_launcher_if_owned() {
-  launcher="$bin_dir/claude-rs"
-  app_binary="$install_dir/claude-rs"
+  launcher="$bin_dir/omnicli"
+  app_binary="$install_dir/omnicli"
   [ -f "$launcher" ] || return
   if grep -F "$app_binary" "$launcher" >/dev/null 2>&1; then
     rm -f "$launcher"
@@ -1290,7 +1290,7 @@ remove_managed_path_block() {
     legacy_assignment="$(manual_path_line "$only_bin_dir")"
   fi
   awk -v selected="$only_bin_dir" -v managed="$managed_assignment" -v legacy="$legacy_assignment" '
-    /^# claude-rs PATH start$/ {
+    /^# omnicli PATH start$/ {
       inside = 1
       block = $0 "\n"
       remove = (selected == "")
@@ -1299,7 +1299,7 @@ remove_managed_path_block() {
     inside {
       block = block $0 "\n"
       if ($0 == managed || $0 == legacy) remove = 1
-      if ($0 == "# claude-rs PATH end") {
+      if ($0 == "# omnicli PATH end") {
         if (!remove) printf "%s", block
         inside = 0
         block = ""
@@ -1328,7 +1328,7 @@ uninstall_script_install() (
   trap 'rmdir "$uninstall_lock"' EXIT
 
   if [ -e "$uninstall_directory" ] && ! is_script_install_dir "$uninstall_directory"; then
-    warn "not removing $uninstall_directory because it does not look like a claude-rs script install"
+    warn "not removing $uninstall_directory because it does not look like a omnicli script install"
     return 0
   fi
   if [ "$#" -eq 0 ]; then
@@ -1341,7 +1341,7 @@ uninstall_script_install() (
     uninstall_commands="$(commands_on_path)"
     while IFS= read -r uninstall_command; do
       [ -f "$uninstall_command" ] || continue
-      [ "$uninstall_command" != "$uninstall_directory/claude-rs" ] || continue
+      [ "$uninstall_command" != "$uninstall_directory/omnicli" ] || continue
       [ "$(script_install_directory_for_command "$uninstall_command" || true)" = "$uninstall_directory" ] || continue
       rm -f "$uninstall_command" || return 1
       ok "Removed launcher $uninstall_command"
@@ -1406,7 +1406,7 @@ path_entries() {
 
 commands_on_path() {
   path_entries | while IFS= read -r directory; do
-    candidate="$directory/claude-rs"
+    candidate="$directory/omnicli"
     if [ ! -f "$candidate" ] || [ ! -x "$candidate" ]; then
       continue
     fi
@@ -1445,7 +1445,7 @@ maybe_update_path() {
   [ "$no_modify_path" -eq 1 ] && {
     warn_path_update_skipped
     if path_has_bin_dir; then
-      warn "$bin_dir is already on PATH but not first; another claude-rs may take precedence in new shells"
+      warn "$bin_dir is already on PATH but not first; another omnicli may take precedence in new shells"
     fi
     return
   }
@@ -1461,9 +1461,9 @@ maybe_update_path() {
     remove_managed_path_blocks
     profile_targets | while IFS= read -r profile_file; do
       {
-        printf '\n# claude-rs PATH start\n'
+        printf '\n# omnicli PATH start\n'
         managed_path_lines
-        printf '# claude-rs PATH end\n'
+        printf '# omnicli PATH end\n'
       } >> "$profile_file"
     done
     path_updated=1
@@ -1504,21 +1504,21 @@ script_install_directory_for_command() (
   app_binary="$(printf '%s' "$encoded_path" | sed "s/'\\\\''/'/g")"
   [ "$contents" = "$(launcher_contents "$app_binary")" ] || return 1
   app_binary="$(canonical_path "$app_binary")" || return 1
-  [ "$(basename "$app_binary")" = "claude-rs" ] || return 1
+  [ "$(basename "$app_binary")" = "omnicli" ] || return 1
   app_directory="$(dirname "$app_binary")"
   is_script_install_dir "$app_directory" || return 1
   printf '%s\n' "$app_directory"
 )
 
-warn_other_claude_rs_commands() {
-  expected_launcher="$(canonical_path "$bin_dir/claude-rs")" || return 0
-  expected_binary="$(canonical_path "$install_dir/claude-rs")" || return 0
+warn_other_omnicli_commands() {
+  expected_launcher="$(canonical_path "$bin_dir/omnicli")" || return 0
+  expected_binary="$(canonical_path "$install_dir/omnicli")" || return 0
   command_candidates="$(commands_on_path)"
   seen_script_installs=""
-  resolved="$(command -v claude-rs || true)"
+  resolved="$(command -v omnicli || true)"
   if [ -n "$resolved" ] && [ ! -f "$resolved" ]; then
-    warn "A shell alias or function named claude-rs takes precedence over the installed command" \
-      "Check its definition with: command -V claude-rs"
+    warn "A shell alias or function named omnicli takes precedence over the installed command" \
+      "Check its definition with: command -V omnicli"
   fi
   # Keep prompts in the main shell so signal cleanup sees their saved tty state.
   while IFS= read -r candidate; do
@@ -1530,7 +1530,7 @@ warn_other_claude_rs_commands() {
       continue
     fi
     if candidate_directory="$(script_install_directory_for_command "$candidate")"; then
-      [ "$candidate_directory/claude-rs" != "$expected_binary" ] || continue
+      [ "$candidate_directory/omnicli" != "$expected_binary" ] || continue
       if printf '%s\n' "$seen_script_installs" | grep -F -x -e "$candidate_directory" >/dev/null; then
         continue
       fi
@@ -1548,7 +1548,7 @@ warn_other_claude_rs_commands() {
         fi
       fi
     else
-      warn "Another claude-rs is also on PATH: $candidate" \
+      warn "Another omnicli is also on PATH: $candidate" \
         "Current installation: $expected_launcher" \
         "Check PATH order or remove that copy using the tool that installed it."
     fi
@@ -1609,7 +1609,7 @@ if [ "$update" -eq 1 ]; then
   flow_label="Update"
   intro "updater"
   is_script_install_dir "$install_dir" ||
-    die "--update requires an existing claude-rs script install: $install_dir"
+    die "--update requires an existing omnicli script install: $install_dir"
 else
   intro "installer"
 fi
@@ -1627,30 +1627,30 @@ need_cmd cat
 need_cmd date
 need_cmd wc
 
-tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/claude-rs-install.XXXXXX")"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/omnicli-install.XXXXXX")"
 same_version_reinstall_approved=0
 
 target="$(detect_target)"
 case "$target" in
   darwin-arm64)
     target_label="macOS arm64"
-    binary_name="claude-rs"
-    runtime_name="claude-rs-bridge-bun"
+    binary_name="omnicli"
+    runtime_name="omnicli-bridge-bun"
     ;;
   darwin-x64)
     target_label="macOS x64"
-    binary_name="claude-rs"
-    runtime_name="claude-rs-bridge-bun"
+    binary_name="omnicli"
+    runtime_name="omnicli-bridge-bun"
     ;;
   linux-arm64-gnu)
     target_label="Linux arm64 glibc"
-    binary_name="claude-rs"
-    runtime_name="claude-rs-bridge-bun"
+    binary_name="omnicli"
+    runtime_name="omnicli-bridge-bun"
     ;;
   linux-x64-gnu)
     target_label="Linux x64 glibc"
-    binary_name="claude-rs"
-    runtime_name="claude-rs-bridge-bun"
+    binary_name="omnicli"
+    runtime_name="omnicli-bridge-bun"
     ;;
   *)
     die "unsupported Unix install target: $target"
@@ -1720,10 +1720,10 @@ export PATH
 
 progress_start "Verifying installed command"
 version_output="$("$install_dir/$binary_name" --version)" ||
-  die "installed claude-rs did not run successfully"
-[ -n "$version_output" ] || die "installed claude-rs did not print a version"
+  die "installed omnicli did not run successfully"
+[ -n "$version_output" ] || die "installed omnicli did not print a version"
 "$install_dir/$binary_name" --help >/dev/null ||
-  die "installed claude-rs help check failed"
+  die "installed omnicli help check failed"
 progress_done "Verified $version_output"
 
 if [ "$verify" -eq 1 ]; then
@@ -1739,7 +1739,7 @@ if [ "$verify" -eq 1 ]; then
 fi
 
 # Only offer to remove an existing npm install after the script install has
-# fully succeeded, so a failed install never leaves the user without claude-rs.
+# fully succeeded, so a failed install never leaves the user without omnicli.
 # Release the completed installation's lock before optional cleanup of another
 # copy, which can share the same parent directory.
 rmdir "$lock_dir"
@@ -1748,18 +1748,18 @@ if [ "$update" -eq 0 ]; then
   resolve_npm_install_choice
 fi
 
-warn_other_claude_rs_commands
+warn_other_omnicli_commands
 
 if [ "$update" -eq 1 ]; then
-  outro "claude-rs is updated. Start claude-rs again to use $selected_version."
-elif [ "$run_after_install" -eq 1 ] || { [ "$yes" -eq 0 ] && confirm_default_no "Start claude-rs now?"; }; then
-  outro "claude-rs $selected_version is installed"
+  outro "omnicli is updated. Start omnicli again to use $selected_version."
+elif [ "$run_after_install" -eq 1 ] || { [ "$yes" -eq 0 ] && confirm_default_no "Start omnicli now?"; }; then
+  outro "omnicli $selected_version is installed"
   launch_installed
 else
   if [ "$path_updated" -eq 1 ]; then
-    note "Next steps" "Start a new shell, then run:" "  claude-rs"
+    note "Next steps" "Start a new shell, then run:" "  omnicli"
   else
-    note "Next steps" "Run claude-rs directly:" "  $(tildify "$install_dir/$binary_name")"
+    note "Next steps" "Run omnicli directly:" "  $(tildify "$install_dir/$binary_name")"
   fi
-  outro "claude-rs $selected_version is installed"
+  outro "omnicli $selected_version is installed"
 fi

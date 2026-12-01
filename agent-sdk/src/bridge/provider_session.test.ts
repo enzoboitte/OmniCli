@@ -294,7 +294,7 @@ test("provider keys and account tokens come from the environment", async () => {
   assert.equal(providerApiKey({ kind: "ollama", model: "a" }, {}), undefined);
 
   assert.equal(
-    await resolveCopilotAccountToken("work-account", { CLAUDE_RS_GITHUB_TOKEN_WORK_ACCOUNT: "tok" }, async () => "gh"),
+    await resolveCopilotAccountToken("work-account", { OMNICLI_GITHUB_TOKEN_WORK_ACCOUNT: "tok" }, async () => "gh"),
     "tok",
   );
   assert.equal(await resolveCopilotAccountToken("me", {}, async () => "gh-token\n"), "gh-token");
@@ -302,6 +302,6 @@ test("provider keys and account tokens come from the environment", async () => {
     resolveCopilotAccountToken("me", {}, async () => {
       throw new Error("not logged in");
     }),
-    /CLAUDE_RS_GITHUB_TOKEN_ME/,
+    /OMNICLI_GITHUB_TOKEN_ME/,
   );
 });

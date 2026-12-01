@@ -292,11 +292,24 @@ impl<I: RuntimeIo> Drop for TerminalRuntime<I> {
 
 impl TerminalRuntime {
     pub(crate) fn bootstrap(app: &mut App) -> anyhow::Result<Self> {
+        clear_screen_at_startup();
         Self::bootstrap_inner(app, BootstrapSeedMode::MeasureBeforeInputReader, NativeTerminalIo)
     }
     pub(crate) fn bootstrap_with_input_reader(app: &mut App) -> anyhow::Result<Self> {
         Self::bootstrap_inner(app, BootstrapSeedMode::ConservativeAfterResume, NativeTerminalIo)
     }
+}
+
+/// Start on a clean terminal with the cursor on the first row.
+fn clear_screen_at_startup() {
+    use crossterm::{cursor::MoveTo, execute, terminal::Clear, terminal::ClearType};
+    let mut out = std::io::stdout();
+    let _ = execute!(
+        out,
+        Clear(ClearType::All),
+        Clear(ClearType::Purge),
+        MoveTo(0, 0)
+    );
 }
 
 fn restore_modes<I: ModeIo>(modes: &TerminalModes<I>) -> bool {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use claude_code_rust::app::{App, FullscreenView, SurfaceMode, handle_terminal_event};
+use omni_code_cli::app::{App, FullscreenView, SurfaceMode, handle_terminal_event};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
 #[test]

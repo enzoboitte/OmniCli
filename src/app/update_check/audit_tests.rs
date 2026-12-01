@@ -60,7 +60,7 @@ async fn http_results_reach_saved_metadata_and_the_exact_manual_or_exit_action()
         );
         app.request_shutdown();
         assert_eq!(
-            automatic_update_action_with(&app, &Cli::parse_from(["claude-rs"]), || {
+            automatic_update_action_with(&app, &Cli::parse_from(["omnicli"]), || {
                 InstallMethod::Npm
             }),
             (enabled == Some(true)).then(|| super::super::PostExitAction::InstallUpdate {
@@ -91,7 +91,7 @@ async fn queued_check_preserves_revocation_and_exit_reloads_each_supported_conse
     assert_eq!(saved["notifications"]["actionsRequired"], false);
     app.request_shutdown();
     assert!(
-        automatic_update_action_with(&app, &Cli::parse_from(["claude-rs"]), || panic!(
+        automatic_update_action_with(&app, &Cli::parse_from(["omnicli"]), || panic!(
             "revocation must precede detection"
         ))
         .is_none()
@@ -142,9 +142,9 @@ async fn queued_check_preserves_revocation_and_exit_reloads_each_supported_conse
         }
         let before = std::fs::read(&path).ok();
         let cli = if case == "disabled" {
-            Cli::parse_from(["claude-rs", "--no-update-check"])
+            Cli::parse_from(["omnicli", "--no-update-check"])
         } else {
-            Cli::parse_from(["claude-rs"])
+            Cli::parse_from(["omnicli"])
         };
         let called = std::cell::Cell::new(false);
         let action = automatic_update_action_with(&app, &cli, || {
@@ -208,7 +208,7 @@ async fn cache_boundary_invalid_release_and_explicit_disable_control_real_reques
                 crate::app::events::handle_client_event(&mut app, event);
                 assert_cache(
                     &app,
-                    "https://github.com/srothgan/claude-code-rust/releases/tag/v99.0.0",
+                    "https://github.com/enzoboitte/OmniCli/releases/tag/v99.0.0",
                 );
             } else {
                 assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -272,7 +272,7 @@ async fn successful_http_status_still_requires_a_usable_release_and_recovers_aft
         assert_eq!(app.global_settings.updates.last_result, cache);
         assert_eq!(app.input.text(), "preserve my draft");
         check(&mut app, r#"{"tag_name":"v99.0.0"}"#).await;
-        assert_cache(&app, "https://github.com/srothgan/claude-code-rust/releases/tag/v99.0.0");
+        assert_cache(&app, "https://github.com/enzoboitte/OmniCli/releases/tag/v99.0.0");
     }
     for value in [None, Some(json!(null)), Some(json!("  ")), Some(json!(URL))] {
         let (_dir, mut app) = fixture(None);
@@ -286,7 +286,7 @@ async fn successful_http_status_still_requires_a_usable_release_and_recovers_aft
             if value == Some(json!(URL)) {
                 URL
             } else {
-                "https://github.com/srothgan/claude-code-rust/releases/tag/v99.0.0"
+                "https://github.com/enzoboitte/OmniCli/releases/tag/v99.0.0"
             },
         );
     }

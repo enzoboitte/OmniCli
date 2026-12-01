@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const ROOT_NPM_PACKAGE_NAME: &str = "claude-code-rust";
+const ROOT_NPM_PACKAGE_NAME: &str = "omni-code-cli";
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DoctorReport {
@@ -103,7 +103,7 @@ fn write_human_report(
     report: &DoctorReport,
     style: HumanStyle,
 ) -> std::io::Result<()> {
-    writeln!(writer, "{}", style.title("claude-rs doctor"))?;
+    writeln!(writer, "{}", style.title("omnicli doctor"))?;
     writeln!(writer, "{} {}", style.detail_label("Version:"), report.version)?;
     writeln!(
         writer,
@@ -785,26 +785,26 @@ fn platform_package_selection_for(
 ) -> PlatformPackageSelection {
     match (os, arch) {
         ("macos", "aarch64") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-darwin-arm64")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-darwin-arm64")
         }
         ("macos", "x86_64") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-darwin-x64")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-darwin-x64")
         }
         ("linux", "x86_64") if linux_libc == Some("glibc") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-linux-x64-gnu")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-linux-x64-gnu")
         }
         ("linux", "aarch64") if linux_libc == Some("glibc") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-linux-arm64-gnu")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-linux-arm64-gnu")
         }
         ("linux", "x86_64" | "aarch64") => PlatformPackageSelection::UnsupportedLinuxLibc {
             arch,
             libc: linux_libc.unwrap_or("unknown"),
         },
         ("windows", "x86_64") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-win32-x64-msvc")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-win32-x64-msvc")
         }
         ("windows", "aarch64") => {
-            PlatformPackageSelection::Supported("@srothgan/claude-code-rust-win32-arm64-msvc")
+            PlatformPackageSelection::Supported("@enzoboitte/OmniCli-win32-arm64-msvc")
         }
         _ => PlatformPackageSelection::UnsupportedPlatform,
     }

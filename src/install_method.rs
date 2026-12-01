@@ -3,20 +3,20 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-const ROOT_PACKAGE_NAME: &str = "claude-code-rust";
+const ROOT_PACKAGE_NAME: &str = "omni-code-cli";
 const NPM_PLATFORM_PACKAGE_NAMES: [&str; 6] = [
-    "@srothgan/claude-code-rust-darwin-arm64",
-    "@srothgan/claude-code-rust-darwin-x64",
-    "@srothgan/claude-code-rust-linux-arm64-gnu",
-    "@srothgan/claude-code-rust-linux-x64-gnu",
-    "@srothgan/claude-code-rust-win32-arm64-msvc",
-    "@srothgan/claude-code-rust-win32-x64-msvc",
+    "@enzoboitte/OmniCli-darwin-arm64",
+    "@enzoboitte/OmniCli-darwin-x64",
+    "@enzoboitte/OmniCli-linux-arm64-gnu",
+    "@enzoboitte/OmniCli-linux-x64-gnu",
+    "@enzoboitte/OmniCli-win32-arm64-msvc",
+    "@enzoboitte/OmniCli-win32-x64-msvc",
 ];
 
 #[cfg(target_os = "windows")]
-const BUNDLED_RUNTIME_NAME: &str = "claude-rs-bridge-bun.exe";
+const BUNDLED_RUNTIME_NAME: &str = "omnicli-bridge-bun.exe";
 #[cfg(not(target_os = "windows"))]
-const BUNDLED_RUNTIME_NAME: &str = "claude-rs-bridge-bun";
+const BUNDLED_RUNTIME_NAME: &str = "omnicli-bridge-bun";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallMethod {

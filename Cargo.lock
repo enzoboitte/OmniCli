@@ -559,58 +559,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "claude-code-rust"
-version = "0.16.4"
-dependencies = [
- "anyhow",
- "arboard",
- "base64 0.23.1",
- "clap",
- "clap_complete",
- "clap_mangen",
- "crossterm",
- "dirs",
- "fastrand",
- "fs4",
- "futures",
- "ignore",
- "image",
- "jiff",
- "keyring",
- "libc",
- "notify",
- "notify-rust",
- "nucleo",
- "portable-pty",
- "pretty_assertions",
- "pulldown-cmark",
- "pure-rust-locales",
- "ratatui",
- "reqwest",
- "serde",
- "serde_json",
- "similar",
- "syntect",
- "sys-locale",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "tui-markdown",
- "tui-textarea-2",
- "two-face",
- "unicode-segmentation",
- "unicode-width",
- "uuid",
- "vt100",
- "which",
- "zip",
-]
-
-[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2532,6 +2480,58 @@ dependencies = [
  "bitflags 2.13.0",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "omni-code-cli"
+version = "0.16.4"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.23.1",
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "crossterm",
+ "dirs",
+ "fastrand",
+ "fs4",
+ "futures",
+ "ignore",
+ "image",
+ "jiff",
+ "keyring",
+ "libc",
+ "notify",
+ "notify-rust",
+ "nucleo",
+ "portable-pty",
+ "pretty_assertions",
+ "pulldown-cmark",
+ "pure-rust-locales",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "similar",
+ "syntect",
+ "sys-locale",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "tui-markdown",
+ "tui-textarea-2",
+ "two-face",
+ "unicode-segmentation",
+ "unicode-width",
+ "uuid",
+ "vt100",
+ "which",
+ "zip",
 ]
 
 [[package]]

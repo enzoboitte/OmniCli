@@ -3,10 +3,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const SETTINGS_DIR_NAME: &str = "claude-code-rust";
+const SETTINGS_DIR_NAME: &str = "omni-code-cli";
+/// Directory used before the rename; copied once into the new one.
+const LEGACY_SETTINGS_DIR_NAME: &str = "claude-code-rust";
 const SETTINGS_FILE: &str = "settings.json";
 const UPDATE_SOURCE_GITHUB_RELEASE: &str = "github_release";
-const GITHUB_RELEASE_BASE_URL: &str = "https://github.com/srothgan/claude-code-rust/releases/tag";
+const GITHUB_RELEASE_BASE_URL: &str = "https://github.com/enzoboitte/OmniCli/releases/tag";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -90,10 +92,45 @@ pub fn save_global_settings(path: &Path, settings: &AppSettings) -> Result<(), S
 }
 
 pub fn global_settings_path() -> Option<PathBuf> {
-    settings_path_from(
-        std::env::var_os("CLAUDE_RS_CONFIG_DIR").as_deref(),
-        dirs::config_dir().as_deref(),
-    )
+    let app_config_dir = std::env::var_os("OMNICLI_CONFIG_DIR");
+    let system_config_dir = dirs::config_dir();
+    if app_config_dir.as_deref().is_none_or(std::ffi::OsStr::is_empty)
+        && let Some(system) = system_config_dir.as_deref()
+    {
+        migrate_legacy_settings_dir(system);
+    }
+    settings_path_from(app_config_dir.as_deref(), system_config_dir.as_deref())
+}
+
+fn migrate_legacy_settings_dir(system_config_dir: &Path) {
+    let current = system_config_dir.join(SETTINGS_DIR_NAME);
+    let legacy = system_config_dir.join(LEGACY_SETTINGS_DIR_NAME);
+    if current.exists() || !legacy.is_dir() {
+        return;
+    }
+    if let Err(error) = copy_dir(&legacy, &current) {
+        tracing::warn!(
+            target: crate::logging::targets::APP_CONFIG,
+            event_name = "legacy_settings_migration_failed",
+            message = "settings from the previous app name could not be copied",
+            outcome = "failure",
+            error = %error,
+        );
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 fn settings_path_from(

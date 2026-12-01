@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! AI providers saved with `/provider`: their names, kinds and URLs live in
+//! AI providers saved from `/providers`: their names, kinds and URLs live in
 //! `providers.json` next to the app settings; their API keys and tokens live in the
 //! OS keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
 
@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const STORE_FILE: &str = "providers.json";
-const KEYRING_SERVICE: &str = "claude-rs";
+const KEYRING_SERVICE: &str = "omnicli";
+/// Service used before the rename; secrets found there are moved to the new service.
+const LEGACY_KEYRING_SERVICE: &str = "claude-rs";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedProvider {
@@ -23,7 +25,7 @@ pub struct SavedProvider {
 }
 
 impl SavedProvider {
-    /// Whether the provider cannot work without a secret from `/provider key`.
+    /// Whether the provider cannot work without a key or token.
     #[must_use]
     pub fn needs_secret(&self) -> bool {
         match self.kind {
@@ -113,6 +115,9 @@ pub fn delete_secret(name: &str) {
     if let Ok(entry) = keyring_entry(name) {
         let _ = entry.delete_credential();
     }
+    if let Ok(entry) = keyring::Entry::new(LEGACY_KEYRING_SERVICE, &format!("provider/{name}")) {
+        let _ = entry.delete_credential();
+    }
 }
 
 #[must_use]
@@ -121,7 +126,18 @@ pub fn has_secret(name: &str) -> bool {
 }
 
 fn secret(name: &str) -> Option<String> {
-    keyring_entry(name).ok()?.get_password().ok().filter(|value| !value.trim().is_empty())
+    let current =
+        keyring_entry(name).ok()?.get_password().ok().filter(|value| !value.trim().is_empty());
+    current.or_else(|| migrate_legacy_secret(name))
+}
+
+fn migrate_legacy_secret(name: &str) -> Option<String> {
+    let legacy = keyring::Entry::new(LEGACY_KEYRING_SERVICE, &format!("provider/{name}")).ok()?;
+    let value = legacy.get_password().ok().filter(|value| !value.trim().is_empty())?;
+    if set_secret(name, &value).is_ok() {
+        let _ = legacy.delete_credential();
+    }
+    Some(value)
 }
 
 /// The saved providers with their secrets, ready for the bridge.
@@ -157,18 +173,6 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[must_use]
-pub fn parse_kind(value: &str) -> Option<ProviderKind> {
-    match value.to_ascii_lowercase().as_str() {
-        "copilot" | "github-copilot" | "github" => Some(ProviderKind::GithubCopilot),
-        "openai" => Some(ProviderKind::OpenAi),
-        "ollama" => Some(ProviderKind::Ollama),
-        "llama-cpp" | "llama.cpp" | "llamacpp" => Some(ProviderKind::LlamaCpp),
-        "librechat" => Some(ProviderKind::LibreChat),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,12 +202,9 @@ mod tests {
     }
 
     #[test]
-    fn names_and_kinds_are_validated() {
+    fn names_are_validated() {
         assert!(validate_name("lc-1.prod").is_ok());
         assert!(validate_name("a/b").is_err());
         assert!(validate_name("Claude").is_err());
-        assert_eq!(parse_kind("llama.cpp"), Some(ProviderKind::LlamaCpp));
-        assert_eq!(parse_kind("copilot"), Some(ProviderKind::GithubCopilot));
-        assert_eq!(parse_kind("gemini"), None);
     }
 }

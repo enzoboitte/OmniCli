@@ -12,6 +12,8 @@ pub enum FullscreenView {
     Copy,
     Diff,
     Agents,
+    Providers,
+    Models,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,12 @@ pub(crate) fn dismiss_fullscreen_on_interrupt(app: &mut App) {
         }
         FullscreenView::Agents => {
             app.agents.transcript = None;
+        }
+        FullscreenView::Providers => {
+            app.providers_view = None;
+        }
+        FullscreenView::Models => {
+            app.models_view = None;
         }
         FullscreenView::Diff | FullscreenView::Config | FullscreenView::Trusted => {}
         FullscreenView::SessionPicker => {

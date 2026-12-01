@@ -462,7 +462,12 @@ impl<I: TerminalIo> ChatTerminal<I> {
                 self.ensure_chat_geometry(1, snapshot)?;
             }
             let flushed_history = self.flush_queued_history(snapshot)?;
-            self.ensure_chat_geometry(chat_frame.requested_inline_height, snapshot)?;
+            // The viewport reaches the last row so the composer sits at the bottom of the screen
+            // while the conversation starts at the top.
+            let to_bottom =
+                self.state.area.map_or(0, |area| snapshot.height.saturating_sub(area.y));
+            let requested = chat_frame.requested_inline_height.max(to_bottom);
+            self.ensure_chat_geometry(requested, snapshot)?;
             let viewport_area = self.draw_mutable_viewport(snapshot, render_mutable)?;
 
             self.state.area = Some(viewport_area);

@@ -1,7 +1,7 @@
 {
-  "name": "claude-code-rust",
+  "name": "omni-code-cli",
   "version": "0.16.4",
-  "description": "Claude Code Rust - native Rust terminal interface for Claude Code",
+  "description": "Omni Code CLI - native Rust terminal interface for Claude Code",
   "keywords": [
     "cli",
     "tui",
@@ -17,14 +17,14 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/srothgan/claude-code-rust.git"
+    "url": "git+https://github.com/enzoboitte/OmniCli.git"
   },
   "bugs": {
-    "url": "https://github.com/srothgan/claude-code-rust/issues"
+    "url": "https://github.com/enzoboitte/OmniCli/issues"
   },
-  "homepage": "https://github.com/srothgan/claude-code-rust#readme",
+  "homepage": "https://github.com/enzoboitte/OmniCli#readme",
   "bin": {
-    "claude-rs": "bin/claude-rs.js"
+    "omnicli": "bin/omnicli.js"
   },
   "files": [
     "bin",

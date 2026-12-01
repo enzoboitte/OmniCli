@@ -2,8 +2,8 @@
 //! Public terminal-event integration tests. These check completion, focus, and
 //! the exact draft handed to the event loop, without executing auth commands.
 
-use claude_code_rust::agent::{events::ClientEvent, model};
-use claude_code_rust::app::{
+use omni_code_cli::agent::{events::ClientEvent, model};
+use omni_code_cli::app::{
     App, AutocompleteKind, FocusOwner, ModeInfo, ModeState, handle_client_event,
     handle_terminal_event,
 };

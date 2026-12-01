@@ -110,8 +110,8 @@ export type PendingRewindResult = Omit<
 
 const BRIDGE_RUNTIME_PROCESS_NAME =
   process.platform === "win32"
-    ? "claude-rs-bridge-bun.exe"
-    : "claude-rs-bridge-bun";
+    ? "omnicli-bridge-bun.exe"
+    : "omnicli-bridge-bun";
 const BRIDGE_RUNTIME_GUARD_PROMPT =
   `Do not terminate the Claude Rust bridge runtime process \`${BRIDGE_RUNTIME_PROCESS_NAME}\`; ` +
   "when cleaning up development servers, only stop processes by explicit PIDs you started in this session.";
@@ -586,10 +586,10 @@ export async function createSession(params: {
   };
 
   const claudeCodeExecutable = process.env.CLAUDE_CODE_EXECUTABLE;
-  const sdkDebugFile = process.env.CLAUDE_RS_SDK_DEBUG_FILE;
+  const sdkDebugFile = process.env.OMNICLI_SDK_DEBUG_FILE;
   const enableSdkDebug =
-    process.env.CLAUDE_RS_SDK_DEBUG === "1" || Boolean(sdkDebugFile);
-  const enableSpawnDebug = process.env.CLAUDE_RS_SDK_SPAWN_DEBUG === "1";
+    process.env.OMNICLI_SDK_DEBUG === "1" || Boolean(sdkDebugFile);
+  const enableSpawnDebug = process.env.OMNICLI_SDK_SPAWN_DEBUG === "1";
   if (claudeCodeExecutable && !fs.existsSync(claudeCodeExecutable)) {
     throw new Error(
       `CLAUDE_CODE_EXECUTABLE does not exist: ${claudeCodeExecutable}`,

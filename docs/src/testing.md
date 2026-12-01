@@ -15,7 +15,7 @@ Run commands from the repository root unless a section says otherwise. Complete 
 | npm packages, installers or packaging scripts | Full package-layout validation | `npm-package-layout` in `pr.yml` |
 | Documentation | Book build, links, moved anchors and relevant examples | `docs.yml`; CLI table coverage in Rust tests |
 
-The workflow files are the executable authority for CI job contents: [pr.yml](https://github.com/srothgan/claude-code-rust/blob/main/.github/workflows/pr.yml), [_agent-sdk.yml](https://github.com/srothgan/claude-code-rust/blob/main/.github/workflows/_agent-sdk.yml), and [docs.yml](https://github.com/srothgan/claude-code-rust/blob/main/.github/workflows/docs.yml). PR title lint and CodeQL also run in GitHub. A passing local suite does not establish that those remote checks passed.
+The workflow files are the executable authority for CI job contents: [pr.yml](https://github.com/enzoboitte/OmniCli/blob/main/.github/workflows/pr.yml), [_agent-sdk.yml](https://github.com/enzoboitte/OmniCli/blob/main/.github/workflows/_agent-sdk.yml), and [docs.yml](https://github.com/enzoboitte/OmniCli/blob/main/.github/workflows/docs.yml). PR title lint and CodeQL also run in GitHub. A passing local suite does not establish that those remote checks passed.
 
 ## Rust
 
@@ -125,7 +125,7 @@ That test checks documented long-option membership and duplicates. It does not v
 | First completed conversation | [Your first session](usage.md) |
 | Conversation tasks | [Work with conversations](conversations.md) |
 | Launch syntax and option lifetime | [CLI reference](cli.md) |
-| Configuration editing | [Configure claude-rs](configure.md) |
+| Configuration editing | [Configure omnicli](configure.md) |
 | Keys, scopes and persistence | [Settings reference](settings.md) |
 | MCP and plugin procedures | [Integrations](integrations.md) |
 | Logs and diagnostic bundles | [Diagnostics](diagnostics.md) |

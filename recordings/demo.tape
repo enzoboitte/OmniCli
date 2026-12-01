@@ -1,5 +1,5 @@
-Output "/workspace/claude-code-rust/assets/demo.gif"
-Require claude-rs
+Output "/workspace/omni-code-cli/assets/demo.gif"
+Require omnicli
 Set Shell "bash"
 Set FontFamily "DejaVu Sans Mono"
 Set FontSize 18
@@ -17,14 +17,14 @@ Set Theme "GitHub Dark"
 Env TERM "xterm-256color"
 
 Hide
-Type "clear && claude-rs --no-update-check --bridge-script /opt/claude-rs/agent-sdk/dist/bridge.js -C /workspace/claude-code-rust"
+Type "clear && omnicli --no-update-check --bridge-script /opt/omnicli/agent-sdk/dist/bridge.js -C /workspace/omni-code-cli"
 Enter
 Wait+Screen /Type a message/
 Sleep 3s
 Show
 
 Sleep 1s
-Type "What problem does Claude Code Rust solve?"
+Type "What problem does Omni Code CLI solve?"
 Sleep 400ms
 Enter
 Wait+Screen /Agent SDK workflow/

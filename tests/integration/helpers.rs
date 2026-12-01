@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use claude_code_rust::agent::events::ClientEvent;
-use claude_code_rust::agent::model;
-use claude_code_rust::app::App;
+use omni_code_cli::agent::events::ClientEvent;
+use omni_code_cli::agent::model;
+use omni_code_cli::app::App;
 use tokio::sync::oneshot;
 
 /// Build a minimal `App` for in-process integration-style testing.
@@ -14,7 +14,7 @@ pub fn test_app() -> App {
 
 /// Send a client event through the app's in-process event handling pipeline.
 pub fn send_client_event(app: &mut App, event: ClientEvent) {
-    claude_code_rust::app::handle_client_event(app, event);
+    omni_code_cli::app::handle_client_event(app, event);
 }
 
 pub fn session_update(update: model::SessionUpdate) -> ClientEvent {

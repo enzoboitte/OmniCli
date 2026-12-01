@@ -3,12 +3,12 @@ services:
     build:
       context: ..
       dockerfile: recordings/Dockerfile
-    image: claude-code-rust-recording:local
-    working_dir: /workspace/claude-code-rust
+    image: omni-code-cli-recording:local
+    working_dir: /workspace/omni-code-cli
     volumes:
-      - ..:/workspace/claude-code-rust
-      - ./CLAUDE.md:/workspace/claude-code-rust/CLAUDE.md:ro
-      - ./git-head:/workspace/claude-code-rust/.git/HEAD:ro
+      - ..:/workspace/omni-code-cli
+      - ./CLAUDE.md:/workspace/omni-code-cli/CLAUDE.md:ro
+      - ./git-head:/workspace/omni-code-cli/.git/HEAD:ro
       - ./claude.json:/root/.claude.json:ro
       - ./settings.json:/root/.claude/settings.json:ro
       - ${USERPROFILE}/.claude/.credentials.json:/root/.claude/.credentials.json:ro

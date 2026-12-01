@@ -50,18 +50,9 @@ pub(crate) fn configure_input_textarea(app: &mut App) {
     let needs_highlight_update = app.input.highlight_version != app.input.content_version;
 
     {
-        let secret_entry = app.provider_secret_prompt.is_some();
-        let wizard_placeholder =
-            app.provider_wizard.as_ref().and_then(crate::app::slash::ProviderWizard::placeholder);
         let textarea = app.input.editor_mut();
         textarea.set_style(Style::default().bg(theme::USER_MSG_BG));
-        if secret_entry {
-            textarea.set_mask_char('•');
-            textarea.set_placeholder_text("Paste the API key or token, then press Enter (hidden)");
-        } else {
-            textarea.clear_mask_char();
-            textarea.set_placeholder_text(wizard_placeholder.unwrap_or("Type a message..."));
-        }
+        textarea.set_placeholder_text("Type a message...");
         textarea.set_placeholder_style(Style::default().fg(theme::DIM).bg(theme::USER_MSG_BG));
         textarea.set_cursor_line_style(Style::default());
         textarea.set_cursor_render_mode(CursorRenderMode::Hidden);

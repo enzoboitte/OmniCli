@@ -72,13 +72,14 @@ pub(crate) fn try_handle_submission(app: &mut App, submission: &ResolvedSubmissi
         AppSlashCommand::Logout => handle_logout_submit(app),
         AppSlashCommand::Mode => handle_mode_submit(app, &args),
         AppSlashCommand::Model if args.is_empty() => {
-            super::provider_commands::handle_model_list_submit(app)
+            crate::app::models_view::open(app);
+            true
         }
         AppSlashCommand::Model => handle_model_submit(app, &args),
-        AppSlashCommand::Providers => match args.as_slice() {
-            [choice] => super::provider_wizard::choose(app, choice),
-            _ => super::provider_wizard::open(app),
-        },
+        AppSlashCommand::Providers => {
+            crate::app::providers_view::open(app);
+            true
+        }
         AppSlashCommand::NewSession => handle_new_session_submit(app),
         AppSlashCommand::Resume => handle_resume_submit(app),
         AppSlashCommand::Rewind => handle_rewind_submit(app, &args),
@@ -506,6 +507,11 @@ pub(crate) fn request_mode_change(app: &mut App, requested_mode: &str) -> bool {
         }
     });
     true
+}
+
+/// Switch the session to `model_id`, as chosen in the `/model` view.
+pub(crate) fn switch_model(app: &mut App, model_id: &str) -> bool {
+    handle_model_submit(app, &[model_id])
 }
 
 fn handle_model_submit(app: &mut App, args: &[&str]) -> bool {

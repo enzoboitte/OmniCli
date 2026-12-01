@@ -13,8 +13,7 @@ mod catalog;
 mod completion;
 mod executors;
 mod navigation;
-mod provider_commands;
-mod provider_wizard;
+pub(crate) mod provider_commands;
 
 use super::{
     App, AppStatus, ChatMessage, MessageBlock, MessageRole, SystemSeverity, TextBlock,
@@ -30,12 +29,12 @@ use std::rc::Rc;
 pub(crate) use catalog::{APP_SLASH_COMMANDS, AppSlashCommand, SubmissionClass, command_spec};
 #[cfg(test)]
 pub use executors::try_handle_submit;
-pub(crate) use executors::{request_effort_change, request_mode_change, try_handle_submission};
+pub(crate) use executors::{
+    request_effort_change, request_mode_change, switch_model, try_handle_submission,
+};
 pub use navigation::{confirm_selection, move_down, move_up, prepare_submit, sync_with_cursor};
 pub(crate) use navigation::{dismiss, request_completion};
-pub(crate) use provider_commands::{restore_saved_model, store_provider_secret};
-pub(crate) use provider_wizard::ProviderWizard;
-pub(crate) use provider_wizard::{forget_unless_providers, reopen_picker, take_typed_value};
+pub(crate) use provider_commands::restore_saved_model;
 
 #[derive(Debug, Clone)]
 pub struct SlashCandidate {

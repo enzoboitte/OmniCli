@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const ROOT_PACKAGE_NAME = "claude-code-rust";
+export const ROOT_PACKAGE_NAME = "omni-code-cli";
 
 export const DIST_NPM_DIR = "dist-npm";
 
@@ -12,68 +12,68 @@ export const BUN_RUNTIME_MANIFEST_RELATIVE_PATH = "scripts/runtime/bun-runtime-m
 export const PLATFORM_PACKAGES = [
   {
     dir: "darwin-arm64",
-    packageName: "@srothgan/claude-code-rust-darwin-arm64",
+    packageName: "@enzoboitte/OmniCli-darwin-arm64",
     os: ["darwin"],
     cpu: ["arm64"],
-    binaryName: "claude-rs",
-    bundledRuntimeName: "claude-rs-bridge-bun",
+    binaryName: "omnicli",
+    bundledRuntimeName: "omnicli-bridge-bun",
     bunAssetName: "bun-darwin-aarch64.zip",
     bunArchiveBinaryPath: "bun-darwin-aarch64/bun",
     rustTarget: "aarch64-apple-darwin"
   },
   {
     dir: "darwin-x64",
-    packageName: "@srothgan/claude-code-rust-darwin-x64",
+    packageName: "@enzoboitte/OmniCli-darwin-x64",
     os: ["darwin"],
     cpu: ["x64"],
-    binaryName: "claude-rs",
-    bundledRuntimeName: "claude-rs-bridge-bun",
+    binaryName: "omnicli",
+    bundledRuntimeName: "omnicli-bridge-bun",
     bunAssetName: "bun-darwin-x64-baseline.zip",
     bunArchiveBinaryPath: "bun-darwin-x64-baseline/bun",
     rustTarget: "x86_64-apple-darwin"
   },
   {
     dir: "linux-x64-gnu",
-    packageName: "@srothgan/claude-code-rust-linux-x64-gnu",
+    packageName: "@enzoboitte/OmniCli-linux-x64-gnu",
     os: ["linux"],
     cpu: ["x64"],
     libc: ["glibc"],
-    binaryName: "claude-rs",
-    bundledRuntimeName: "claude-rs-bridge-bun",
+    binaryName: "omnicli",
+    bundledRuntimeName: "omnicli-bridge-bun",
     bunAssetName: "bun-linux-x64-baseline.zip",
     bunArchiveBinaryPath: "bun-linux-x64-baseline/bun",
     rustTarget: "x86_64-unknown-linux-gnu"
   },
   {
     dir: "linux-arm64-gnu",
-    packageName: "@srothgan/claude-code-rust-linux-arm64-gnu",
+    packageName: "@enzoboitte/OmniCli-linux-arm64-gnu",
     os: ["linux"],
     cpu: ["arm64"],
     libc: ["glibc"],
-    binaryName: "claude-rs",
-    bundledRuntimeName: "claude-rs-bridge-bun",
+    binaryName: "omnicli",
+    bundledRuntimeName: "omnicli-bridge-bun",
     bunAssetName: "bun-linux-aarch64.zip",
     bunArchiveBinaryPath: "bun-linux-aarch64/bun",
     rustTarget: "aarch64-unknown-linux-gnu"
   },
   {
     dir: "win32-x64-msvc",
-    packageName: "@srothgan/claude-code-rust-win32-x64-msvc",
+    packageName: "@enzoboitte/OmniCli-win32-x64-msvc",
     os: ["win32"],
     cpu: ["x64"],
-    binaryName: "claude-rs.exe",
-    bundledRuntimeName: "claude-rs-bridge-bun.exe",
+    binaryName: "omnicli.exe",
+    bundledRuntimeName: "omnicli-bridge-bun.exe",
     bunAssetName: "bun-windows-x64-baseline.zip",
     bunArchiveBinaryPath: "bun-windows-x64-baseline/bun.exe",
     rustTarget: "x86_64-pc-windows-msvc"
   },
   {
     dir: "win32-arm64-msvc",
-    packageName: "@srothgan/claude-code-rust-win32-arm64-msvc",
+    packageName: "@enzoboitte/OmniCli-win32-arm64-msvc",
     os: ["win32"],
     cpu: ["arm64"],
-    binaryName: "claude-rs.exe",
-    bundledRuntimeName: "claude-rs-bridge-bun.exe",
+    binaryName: "omnicli.exe",
+    bundledRuntimeName: "omnicli-bridge-bun.exe",
     bunAssetName: "bun-windows-aarch64.zip",
     bunArchiveBinaryPath: "bun-windows-aarch64/bun.exe",
     rustTarget: "aarch64-pc-windows-msvc"
@@ -151,7 +151,7 @@ export function buildRootPackageJson({ version, rootPackageJson, agentSdkPackage
     bugs: rootPackageJson.bugs,
     homepage: rootPackageJson.homepage,
     bin: {
-      "claude-rs": "bin/claude-rs.js"
+      "omnicli": "bin/omnicli.js"
     },
     files: ["bin", "agent-sdk", "README.md", "LICENSE"],
     dependencies: agentSdkPackageJson.dependencies ?? {},
@@ -169,7 +169,7 @@ export function buildPlatformPackageJson({ platformPackage, version, rootPackage
   return removeUndefined({
     name: platformPackage.packageName,
     version,
-    description: `Claude Code Rust native binary and private Bun bridge runtime for ${platformPackage.dir}`,
+    description: `Omni Code CLI native binary and private Bun bridge runtime for ${platformPackage.dir}`,
     keywords: rootPackageJson.keywords,
     license: rootPackageJson.license,
     repository: rootPackageJson.repository,

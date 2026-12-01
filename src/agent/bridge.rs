@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 pub const BRIDGE_SCRIPT_RELATIVE_PATH: &str = "agent-sdk/dist/bridge.js";
-pub const BRIDGE_SCRIPT_ENV_VAR: &str = "CLAUDE_RS_AGENT_BRIDGE";
-pub const BRIDGE_RUNTIME_ENV_VAR: &str = "CLAUDE_RS_AGENT_BRIDGE_RUNTIME";
-const ROOT_NPM_PACKAGE_NAME: &str = "claude-code-rust";
+pub const BRIDGE_SCRIPT_ENV_VAR: &str = "OMNICLI_AGENT_BRIDGE";
+pub const BRIDGE_RUNTIME_ENV_VAR: &str = "OMNICLI_AGENT_BRIDGE_RUNTIME";
+const ROOT_NPM_PACKAGE_NAME: &str = "omni-code-cli";
 const MAX_BRIDGE_EXE_ANCESTORS: usize = 8;
 #[cfg(windows)]
-const BUNDLED_BUN_RUNTIME_FILE_NAME: &str = "claude-rs-bridge-bun.exe";
+const BUNDLED_BUN_RUNTIME_FILE_NAME: &str = "omnicli-bridge-bun.exe";
 #[cfg(not(windows))]
-const BUNDLED_BUN_RUNTIME_FILE_NAME: &str = "claude-rs-bridge-bun";
+const BUNDLED_BUN_RUNTIME_FILE_NAME: &str = "omnicli-bridge-bun";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BridgeLauncher {
@@ -75,7 +75,7 @@ impl BridgeLauncher {
     pub fn command(&self, bridge_diagnostics_enabled: bool) -> Command {
         let mut cmd = Command::new(&self.runtime_path);
         cmd.arg(&self.script_path);
-        cmd.env("CLAUDE_RS_BRIDGE_DIAGNOSTICS", if bridge_diagnostics_enabled { "1" } else { "0" });
+        cmd.env("OMNICLI_BRIDGE_DIAGNOSTICS", if bridge_diagnostics_enabled { "1" } else { "0" });
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.kill_on_drop(true);
@@ -393,7 +393,7 @@ impl<'a> BridgeScriptResolver<'a> {
             candidates.iter().map(AutomaticCandidate::describe).collect::<Vec<_>>().join(", ");
 
         Err(anyhow::anyhow!(
-            "bridge script not found near the installed executable. lookup mode {:?} checked: {}. expected bundled `agent-sdk/dist/bridge.js`; debug builds also check repo-local fallbacks. set CLAUDE_RS_AGENT_BRIDGE to override.",
+            "bridge script not found near the installed executable. lookup mode {:?} checked: {}. expected bundled `agent-sdk/dist/bridge.js`; debug builds also check repo-local fallbacks. set OMNICLI_AGENT_BRIDGE to override.",
             self.lookup_mode(),
             if checked.is_empty() { "<none>" } else { checked.as_str() }
         ))

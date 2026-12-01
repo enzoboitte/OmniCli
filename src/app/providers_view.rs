@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Full-screen `/providers` view: list the AI providers and add, edit or remove
+//! accounts with the keyboard only. Keys are typed in a masked field and stored in
+//! the OS keychain.
+
+use crate::agent::wire::ProviderKind;
+use crate::app::App;
+use crate::app::providers::{self, SavedProvider};
+use crate::app::slash::provider_commands::{kind_label, kind_token, load_saved, store};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+pub(crate) const KINDS: [ProviderKind; 5] = [
+    ProviderKind::GithubCopilot,
+    ProviderKind::LibreChat,
+    ProviderKind::OpenAi,
+    ProviderKind::Ollama,
+    ProviderKind::LlamaCpp,
+];
+const DEFAULT_LIBRECHAT_URL: &str = "https://chat.michelin.com/api/agents/v1";
+
+/// One row of the provider list.
+pub(crate) struct ProviderRow {
+    pub name: String,
+    pub label: String,
+    pub target: String,
+    pub state: String,
+    pub message: Option<String>,
+    pub models: Option<usize>,
+    pub active: bool,
+    /// Saved by the user, so it can be edited or removed.
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListAction {
+    Add,
+    Reconnect,
+    Close,
+}
+
+pub(crate) const LIST_ACTIONS: [(ListAction, &str); 3] = [
+    (ListAction::Add, "Add an account"),
+    (ListAction::Reconnect, "Reconnect all providers"),
+    (ListAction::Close, "Close"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormRow {
+    Name,
+    Target,
+    Key,
+    Save,
+    Remove,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderForm {
+    pub kind: ProviderKind,
+    /// The saved name when editing; `None` when adding.
+    pub editing: Option<String>,
+    pub name: String,
+    pub target: String,
+    pub key: String,
+}
+
+impl ProviderForm {
+    pub(crate) fn rows(&self) -> Vec<FormRow> {
+        let mut rows = vec![FormRow::Name, FormRow::Target];
+        if has_key(self.kind) {
+            rows.push(FormRow::Key);
+        }
+        rows.push(FormRow::Save);
+        if self.editing.is_some() {
+            rows.push(FormRow::Remove);
+        }
+        rows.push(FormRow::Cancel);
+        rows
+    }
+
+    pub(crate) fn target_label(&self) -> &'static str {
+        match self.kind {
+            ProviderKind::GithubCopilot => "GitHub login",
+            ProviderKind::LibreChat => "Agents API URL",
+            _ => "Base URL",
+        }
+    }
+
+    pub(crate) fn target_hint(&self) -> &'static str {
+        match self.kind {
+            ProviderKind::GithubCopilot => {
+                "Empty: the GitHub account already logged in on this computer"
+            }
+            ProviderKind::LibreChat => "Empty: https://chat.michelin.com/api/agents/v1",
+            ProviderKind::OpenAi => "Empty: the OpenAI API",
+            ProviderKind::Ollama => "Empty: local Ollama (http://localhost:11434)",
+            ProviderKind::LlamaCpp => "Empty: local llama.cpp server",
+        }
+    }
+
+    pub(crate) fn key_label(&self) -> &'static str {
+        if self.kind == ProviderKind::GithubCopilot { "GitHub token" } else { "API key" }
+    }
+
+    pub(crate) fn key_hint(&self) -> String {
+        let stored = self.editing.as_deref().is_some_and(providers::has_secret);
+        match (self.kind, stored) {
+            (_, true) => "Stored in the keychain. Empty: keep it".to_owned(),
+            (ProviderKind::GithubCopilot, false) => {
+                "Needed only with a GitHub login (gho_, ghp_ or github_pat_)".to_owned()
+            }
+            _ => "Required".to_owned(),
+        }
+    }
+
+    fn field_mut(&mut self, row: FormRow) -> Option<&mut String> {
+        match row {
+            FormRow::Name if self.editing.is_none() => Some(&mut self.name),
+            FormRow::Target => Some(&mut self.target),
+            FormRow::Key => Some(&mut self.key),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Screen {
+    List,
+    Kinds,
+    Form(ProviderForm),
+    ConfirmRemove(ProviderForm),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvidersView {
+    pub screen: Screen,
+    pub selected: usize,
+    pub message: Option<(String, bool)>,
+}
+
+const fn has_key(kind: ProviderKind) -> bool {
+    !matches!(kind, ProviderKind::Ollama | ProviderKind::LlamaCpp)
+}
+
+pub(crate) fn open(app: &mut App) {
+    app.providers_view = Some(ProvidersView { screen: Screen::List, selected: 0, message: None });
+    crate::app::view::set_fullscreen_view(app, crate::app::FullscreenView::Providers);
+}
+
+fn close(app: &mut App) {
+    app.providers_view = None;
+    crate::app::view::set_chat_surface(app);
+}
+
+/// Saved providers first, then providers reported by the bridge only (Claude, auto-detected).
+pub(crate) fn rows(app: &App) -> Vec<ProviderRow> {
+    let statuses = &app.sdk_inventory.providers;
+    let status_of = |name: &str| statuses.iter().find(|status| status.name == name);
+    let mut rows: Vec<ProviderRow> = load_saved(app)
+        .into_iter()
+        .map(|provider| {
+            let status = status_of(&provider.name);
+            ProviderRow {
+                label: kind_label(provider.kind).to_owned(),
+                target: provider.account.or(provider.base_url).unwrap_or_default(),
+                state: status.map_or_else(|| "not connected".to_owned(), |s| s.state.clone()),
+                message: status.and_then(|s| s.message.clone()),
+                models: status.map(|s| s.model_count),
+                active: status.is_some_and(|s| s.active),
+                saved: true,
+                name: provider.name,
+            }
+        })
+        .collect();
+    for status in statuses {
+        if rows.iter().any(|row| row.name == status.name) {
+            continue;
+        }
+        let mut label = status.label.clone();
+        if status.detected {
+            label.push_str(" (auto)");
+        }
+        rows.push(ProviderRow {
+            name: status.name.clone(),
+            label,
+            target: status.account.clone().or_else(|| status.base_url.clone()).unwrap_or_default(),
+            state: status.state.clone(),
+            message: status.message.clone(),
+            models: Some(status.model_count),
+            active: status.active,
+            saved: false,
+        });
+    }
+    rows
+}
+
+fn row_count(app: &App, view: &ProvidersView) -> usize {
+    match &view.screen {
+        Screen::List => rows(app).len() + LIST_ACTIONS.len(),
+        Screen::Kinds => KINDS.len() + 1,
+        Screen::Form(form) => form.rows().len(),
+        Screen::ConfirmRemove(_) => 2,
+    }
+}
+
+fn set_screen(view: &mut ProvidersView, screen: Screen) {
+    view.screen = screen;
+    view.selected = 0;
+}
+
+pub(crate) fn handle_paste(app: &mut App, text: &str) -> bool {
+    let Some(view) = app.providers_view.as_mut() else { return false };
+    let Screen::Form(form) = &mut view.screen else { return false };
+    let Some(row) = form.rows().get(view.selected).copied() else { return false };
+    let Some(field) = form.field_mut(row) else { return false };
+    field.extend(text.chars().filter(|ch| !ch.is_control()));
+    true
+}
+
+pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
+    let Some(mut view) = app.providers_view.take() else {
+        crate::app::view::set_chat_surface(app);
+        return;
+    };
+    let total = row_count(app, &view);
+    let typing = matches!(&view.screen, Screen::Form(form)
+        if form.rows().get(view.selected).is_some_and(|row| form.clone().field_mut(*row).is_some()));
+    match (key.code, key.modifiers) {
+        (KeyCode::Esc, _) => {
+            match view.screen.clone() {
+                Screen::List => {
+                    close(app);
+                    return;
+                }
+                Screen::ConfirmRemove(form) => set_screen(&mut view, Screen::Form(form)),
+                Screen::Kinds | Screen::Form(_) => set_screen(&mut view, Screen::List),
+            }
+            view.message = None;
+        }
+        (KeyCode::Up | KeyCode::BackTab, _) => {
+            view.selected = if view.selected == 0 { total - 1 } else { view.selected - 1 };
+        }
+        (KeyCode::Down | KeyCode::Tab, _) => {
+            view.selected = (view.selected + 1) % total.max(1);
+        }
+        (KeyCode::Enter, _) => {
+            if !activate(app, &mut view) {
+                return;
+            }
+        }
+        (KeyCode::Backspace, _) if typing => {
+            if let Screen::Form(form) = &mut view.screen
+                && let Some(row) = form.rows().get(view.selected).copied()
+                && let Some(field) = form.field_mut(row)
+            {
+                field.pop();
+            }
+        }
+        (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT) if typing => {
+            if let Screen::Form(form) = &mut view.screen
+                && let Some(row) = form.rows().get(view.selected).copied()
+                && let Some(field) = form.field_mut(row)
+            {
+                field.push(ch);
+            }
+        }
+        _ => {}
+    }
+    app.providers_view = Some(view);
+}
+
+/// Enter on the selected row. Returns false when the view was closed.
+fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
+    view.message = None;
+    match view.screen.clone() {
+        Screen::List => {
+            let rows = rows(app);
+            if let Some(row) = rows.get(view.selected) {
+                let saved = load_saved(app).into_iter().find(|p| p.name == row.name);
+                match saved {
+                    Some(provider) => set_screen(view, Screen::Form(edit_form(provider))),
+                    None => {
+                        view.message = Some((
+                            format!(
+                                "`{}` is built in or auto-detected and cannot be edited here.",
+                                row.name
+                            ),
+                            false,
+                        ));
+                    }
+                }
+                return true;
+            }
+            match LIST_ACTIONS.get(view.selected - rows.len()).map(|(action, _)| *action) {
+                Some(ListAction::Add) => set_screen(view, Screen::Kinds),
+                Some(ListAction::Reconnect) => {
+                    view.message = Some(match reconnect(app) {
+                        Ok(()) => ("Reconnecting every provider.".to_owned(), false),
+                        Err(error) => (error, true),
+                    });
+                }
+                Some(ListAction::Close) | None => {
+                    close(app);
+                    return false;
+                }
+            }
+        }
+        Screen::Kinds => match KINDS.get(view.selected) {
+            Some(kind) => {
+                let form = ProviderForm {
+                    kind: *kind,
+                    editing: None,
+                    name: suggested_name(app, *kind),
+                    target: String::new(),
+                    key: String::new(),
+                };
+                set_screen(view, Screen::Form(form));
+            }
+            None => set_screen(view, Screen::List),
+        },
+        Screen::Form(form) => match form.rows().get(view.selected).copied() {
+            Some(FormRow::Name | FormRow::Target | FormRow::Key) => {
+                view.selected += 1;
+            }
+            Some(FormRow::Save) => match save(app, &form) {
+                Ok(message) => {
+                    set_screen(view, Screen::List);
+                    view.message = Some((message, false));
+                }
+                Err(error) => view.message = Some((error, true)),
+            },
+            Some(FormRow::Remove) => set_screen(view, Screen::ConfirmRemove(form)),
+            Some(FormRow::Cancel) | None => set_screen(view, Screen::List),
+        },
+        Screen::ConfirmRemove(form) => {
+            if view.selected == 0 {
+                let name = form.editing.clone().unwrap_or_default();
+                let result = remove(app, &name);
+                set_screen(view, Screen::List);
+                view.message = Some(match result {
+                    Ok(()) => (format!("Removed `{name}` and forgot its key."), false),
+                    Err(error) => (error, true),
+                });
+            } else {
+                set_screen(view, Screen::Form(form));
+            }
+        }
+    }
+    true
+}
+
+fn edit_form(provider: SavedProvider) -> ProviderForm {
+    ProviderForm {
+        kind: provider.kind,
+        target: provider.account.or(provider.base_url).unwrap_or_default(),
+        editing: Some(provider.name.clone()),
+        name: provider.name,
+        key: String::new(),
+    }
+}
+
+fn suggested_name(app: &App, kind: ProviderKind) -> String {
+    let base = kind_token(kind);
+    let saved = load_saved(app);
+    let taken = |name: &str| {
+        saved.iter().any(|p| p.name == name)
+            || app.sdk_inventory.providers.iter().any(|status| status.name == name)
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..1000).map(|index| format!("{base}-{index}")).find(|name| !taken(name)).unwrap_or_default()
+}
+
+fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
+    let name = form.name.trim().to_owned();
+    providers::validate_name(&name).map_err(|error| format!("Invalid name: {error}."))?;
+    let store = store(app);
+    let mut saved = providers::load(store.as_deref());
+    if form.editing.is_none() && saved.iter().any(|p| p.name == name) {
+        return Err(format!("`{name}` already exists. Choose another name."));
+    }
+    let target = form.target.trim();
+    let target = if target.is_empty() {
+        (form.kind == ProviderKind::LibreChat).then(|| DEFAULT_LIBRECHAT_URL.to_owned())
+    } else {
+        Some(target.to_owned())
+    };
+    let (base_url, account) = if form.kind == ProviderKind::GithubCopilot {
+        (None, target)
+    } else {
+        if let Some(url) = target.as_deref()
+            && !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Err(format!("`{url}` is not an http(s) URL."));
+        }
+        (target, None)
+    };
+    let provider = SavedProvider { name: name.clone(), kind: form.kind, base_url, account };
+    let key = form.key.trim();
+    if provider.needs_secret() && key.is_empty() && !providers::has_secret(&name) {
+        return Err(format!("The {} is required.", form.key_label()));
+    }
+    match saved.iter().position(|p| p.name == name) {
+        Some(index) => saved[index] = provider.clone(),
+        None => saved.push(provider.clone()),
+    }
+    providers::save(store.as_deref(), &saved)
+        .map_err(|error| format!("Cannot save the provider: {error}."))?;
+    if !key.is_empty() {
+        providers::set_secret(&name, key).map_err(|error| format!("Key not saved: {error}."))?;
+    } else if !provider.needs_secret() {
+        providers::delete_secret(&name);
+    }
+    let verb = if form.editing.is_some() { "Updated" } else { "Added" };
+    Ok(match reconnect(app) {
+        Ok(()) => format!("{verb} `{name}` ({}). Connecting.", kind_label(form.kind)),
+        Err(error) => format!("{verb} `{name}`. {error}"),
+    })
+}
+
+fn remove(app: &mut App, name: &str) -> Result<(), String> {
+    let store = store(app);
+    let mut saved = providers::load(store.as_deref());
+    let Some(index) = saved.iter().position(|p| p.name == name) else {
+        return Err(format!("No saved provider `{name}`."));
+    };
+    saved.remove(index);
+    providers::save(store.as_deref(), &saved)
+        .map_err(|error| format!("Cannot save the providers: {error}."))?;
+    providers::delete_secret(name);
+    let _ = reconnect(app);
+    Ok(())
+}
+
+fn reconnect(app: &App) -> Result<(), String> {
+    let Some(conn) = app.session_runtime.conn.as_ref() else {
+        return Err("Providers connect when the session starts.".to_owned());
+    };
+    conn.configure_providers(providers::endpoints(store(app).as_deref()))
+        .map_err(|error| format!("Cannot reach the bridge: {error}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::wire::BridgeCommand;
+    use crate::app::test_support::app_with_connection;
+
+    fn press(app: &mut App, code: KeyCode) {
+        handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            press(app, KeyCode::Char(ch));
+        }
+    }
+
+    #[test]
+    fn an_account_is_added_edited_and_removed_from_the_full_screen_view() {
+        let home = tempfile::tempdir().expect("config dir");
+        let (mut app, mut rx) = app_with_connection();
+        app.global_settings_path = Some(home.path().join("settings.json"));
+        open(&mut app);
+        assert_eq!(app.surface_mode.fullscreen_view(), Some(crate::app::FullscreenView::Providers));
+
+        // List: Add, Reconnect, Close.
+        press(&mut app, KeyCode::Enter);
+        // Kinds: Ollama is the fourth.
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        // Form: Name (suggested), Base URL, Save, Cancel.
+        press(&mut app, KeyCode::Down);
+        type_text(&mut app, "http://gpu:11434/v1");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        let saved = load_saved(&app);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "ollama");
+        assert_eq!(saved[0].base_url.as_deref(), Some("http://gpu:11434/v1"));
+        assert!(matches!(
+            rx.try_recv().map(|e| e.command),
+            Ok(BridgeCommand::ConfigureProviders { .. })
+        ));
+
+        // The saved account is the first row; edit its URL.
+        let view = app.providers_view.as_mut().unwrap();
+        assert_eq!(view.screen, Screen::List);
+        view.selected = 0;
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, "v2");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(load_saved(&app)[0].base_url.as_deref(), Some("http://gpu:11434v2"));
+
+        // Remove with confirmation: Name, URL, Save, Remove.
+        app.providers_view.as_mut().unwrap().selected = 0;
+        press(&mut app, KeyCode::Enter);
+        app.providers_view.as_mut().unwrap().selected = 3;
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        assert!(load_saved(&app).is_empty());
+
+        press(&mut app, KeyCode::Esc);
+        assert!(app.providers_view.is_none());
+        assert_eq!(app.surface_mode, crate::app::SurfaceMode::Chat);
+    }
+
+    #[test]
+    fn a_key_is_required_before_saving_an_openai_account() {
+        let home = tempfile::tempdir().expect("config dir");
+        let (mut app, _rx) = app_with_connection();
+        app.global_settings_path = Some(home.path().join("settings.json"));
+        let form = ProviderForm {
+            kind: ProviderKind::OpenAi,
+            editing: None,
+            name: "openai-test-required".into(),
+            target: String::new(),
+            key: String::new(),
+        };
+        assert!(save(&mut app, &form).unwrap_err().contains("API key"));
+        assert!(load_saved(&app).is_empty());
+    }
+}

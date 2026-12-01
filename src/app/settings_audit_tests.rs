@@ -20,8 +20,8 @@ fn profile_selection_respects_override_fallback_and_unavailable_locations() {
     for (profile, system, expected) in [
         (Some("profile"), Some("system"), Some("profile/settings.json")),
         (Some("profile"), None, Some("profile/settings.json")),
-        (Some(""), Some("system"), Some("system/claude-code-rust/settings.json")),
-        (None, Some("system"), Some("system/claude-code-rust/settings.json")),
+        (Some(""), Some("system"), Some("system/omni-code-cli/settings.json")),
+        (None, Some("system"), Some("system/omni-code-cli/settings.json")),
         (Some(""), None, None),
         (None, None, None),
     ] {
@@ -44,7 +44,7 @@ fn manual_candidates_require_a_newer_release_and_retain_the_actual_payload() {
             settings.updates.last_install_error =
                 Some("installer could not replace executable".into());
             let expected_url = if url.trim().is_empty() {
-                "https://github.com/srothgan/claude-code-rust/releases/tag/v2.0.0"
+                "https://github.com/enzoboitte/OmniCli/releases/tag/v2.0.0"
             } else {
                 url
             };

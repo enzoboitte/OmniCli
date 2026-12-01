@@ -75,11 +75,11 @@ export function buildThirdPartyNotices({
   return `# Third-Party Notices
 
 This npm platform package redistributes a private Bun executable used only to
-run the bundled Agent SDK bridge for \`claude-code-rust\`. The executable is
-renamed to \`claude-rs-bridge-bun\` or \`claude-rs-bridge-bun.exe\`; it is not
+run the bundled Agent SDK bridge for \`omni-code-cli\`. The executable is
+renamed to \`omnicli-bridge-bun\` or \`omnicli-bridge-bun.exe\`; it is not
 exposed as a user-facing \`bun\` command.
 
-The \`claude-code-rust\` project is licensed under Apache-2.0.
+The \`omni-code-cli\` project is licensed under Apache-2.0.
 
 ## Bundled Bun Runtime
 

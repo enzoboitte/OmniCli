@@ -118,7 +118,7 @@ fn human_candidates_preserve_sources_states_and_rejected_package_metadata() {
         "npm_root_package",
         "npm root package",
         vec![wrong.clone()],
-        Some("claude-code-rust"),
+        Some("omni-code-cli"),
         false,
     );
     let script = bridge_script_check(&BridgeScriptInspection {
@@ -161,7 +161,7 @@ fn human_candidates_preserve_sources_states_and_rejected_package_metadata() {
             && version.contains("chosen runtime")
     );
     let npm = section(&text, "npm installation");
-    assert!(npm.contains("[WARN]") && npm.contains("expected claude-code-rust"));
+    assert!(npm.contains("[WARN]") && npm.contains("expected omni-code-cli"));
     let metadata = npm
         .lines()
         .find(|line| line.contains("candidate_0_name:"))
@@ -184,19 +184,19 @@ fn package_discovery_reports_selected_identity_and_useful_optional_failures() {
     let selected = dir.path().join("selected.json");
     let malformed = dir.path().join("malformed.json");
     fs::write(&unrelated, r#"{"name":"other-tool","version":"1.0.0"}"#).unwrap();
-    fs::write(&selected, r#"{"name":"claude-code-rust","version":"7.8.9"}"#).unwrap();
+    fs::write(&selected, r#"{"name":"omni-code-cli","version":"7.8.9"}"#).unwrap();
     fs::write(&malformed, "{broken").unwrap();
     let check = package_json_check(
         "npm_root_package",
         "npm root package",
         vec![missing.clone(), unrelated.clone(), selected.clone()],
-        Some("claude-code-rust"),
+        Some("omni-code-cli"),
         false,
     );
     assert_eq!(check.status, DoctorStatus::Pass);
     assert!(!check.hard_failure);
     assert_eq!(check.details["path"], selected.display().to_string());
-    assert_eq!(check.details["name"], "claude-code-rust");
+    assert_eq!(check.details["name"], "omni-code-cli");
     assert_eq!(check.details["version"], "7.8.9");
     assert_eq!(check.details["candidate_1_name"], "other-tool");
     assert!(check.details["candidate_1"].contains(&unrelated.display().to_string()));
@@ -207,7 +207,7 @@ fn package_discovery_reports_selected_identity_and_useful_optional_failures() {
             "npm_root_package",
             "npm root package",
             vec![path.clone()],
-            Some("claude-code-rust"),
+            Some("omni-code-cli"),
             false,
         );
         assert_eq!(check.status, DoctorStatus::Warn);
@@ -260,12 +260,12 @@ fn runtime_candidates_show_the_selected_path_and_actual_file_states() {
 #[test]
 fn platform_selection_matches_published_packages_and_refuses_unsupported_hosts() {
     for (os, arch, libc, expected) in [
-        ("macos", "x86_64", None, "@srothgan/claude-code-rust-darwin-x64"),
-        ("macos", "aarch64", None, "@srothgan/claude-code-rust-darwin-arm64"),
-        ("windows", "x86_64", None, "@srothgan/claude-code-rust-win32-x64-msvc"),
-        ("windows", "aarch64", None, "@srothgan/claude-code-rust-win32-arm64-msvc"),
-        ("linux", "x86_64", Some("glibc"), "@srothgan/claude-code-rust-linux-x64-gnu"),
-        ("linux", "aarch64", Some("glibc"), "@srothgan/claude-code-rust-linux-arm64-gnu"),
+        ("macos", "x86_64", None, "@enzoboitte/OmniCli-darwin-x64"),
+        ("macos", "aarch64", None, "@enzoboitte/OmniCli-darwin-arm64"),
+        ("windows", "x86_64", None, "@enzoboitte/OmniCli-win32-x64-msvc"),
+        ("windows", "aarch64", None, "@enzoboitte/OmniCli-win32-arm64-msvc"),
+        ("linux", "x86_64", Some("glibc"), "@enzoboitte/OmniCli-linux-x64-gnu"),
+        ("linux", "aarch64", Some("glibc"), "@enzoboitte/OmniCli-linux-arm64-gnu"),
     ] {
         assert_eq!(
             platform_package_selection_for(os, arch, libc),

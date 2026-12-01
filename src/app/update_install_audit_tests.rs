@@ -67,17 +67,17 @@ fn run(
         .env("UPDATE_EXIT", code.to_string())
         .env("UPDATE_DOWNLOAD_MODE", download)
         .env("PATH", tools)
-        .env("CLAUDE_RS_RELEASE", "wrong-release")
-        .env("CLAUDE_RS_INSTALL_DIR", "wrong-directory");
+        .env("OMNICLI_RELEASE", "wrong-release")
+        .env("OMNICLI_INSTALL_DIR", "wrong-directory");
     for key in [
-        "CLAUDE_RS_BIN_DIR",
-        "CLAUDE_RS_NO_MODIFY_PATH",
-        "CLAUDE_RS_REMOVE_NPM",
-        "CLAUDE_RS_RUN",
-        "CLAUDE_RS_UNINSTALL",
-        "CLAUDE_RS_UPDATE",
-        "CLAUDE_RS_UPDATE_PARENT_PID",
-        "CLAUDE_RS_VERIFY",
+        "OMNICLI_BIN_DIR",
+        "OMNICLI_NO_MODIFY_PATH",
+        "OMNICLI_REMOVE_NPM",
+        "OMNICLI_RUN",
+        "OMNICLI_UNINSTALL",
+        "OMNICLI_UPDATE",
+        "OMNICLI_UPDATE_PARENT_PID",
+        "OMNICLI_VERIFY",
     ] {
         command.env(key, "conflicting-inherited-value");
     }
@@ -117,7 +117,7 @@ fn actual_npm_installs_propagate_foreground_exit_and_worker_failure_then_clear_i
             run(&f, &tools, "npm", mode, code, None, "");
             let j = journal(&f);
             let args: Vec<_> = j.lines().filter_map(|l| l.strip_prefix("arg=")).collect();
-            assert_eq!(args, ["install", "-g", "claude-code-rust@9.9.9"]);
+            assert_eq!(args, ["install", "-g", "omni-code-cli@9.9.9"]);
             assert_eq!(
                 std::fs::read_to_string(f.path("result")).unwrap(),
                 if mode == "foreground" {
@@ -162,13 +162,13 @@ fn script_dispatch_preserves_selected_release_directory_and_noninteractive_inten
         assert_eq!(std::fs::read_to_string(f.path("result")).unwrap(), "0");
         let j = journal(&f);
         let args: Vec<_> = j.lines().filter_map(|l| l.strip_prefix("arg=")).collect();
-        assert!(j.lines().any(|l| l == "CLAUDE_RS_NON_INTERACTIVE=1"));
+        assert!(j.lines().any(|l| l == "OMNICLI_NON_INTERACTIVE=1"));
         for key in [
-            "CLAUDE_RS_NO_MODIFY_PATH",
-            "CLAUDE_RS_REMOVE_NPM",
-            "CLAUDE_RS_RUN",
-            "CLAUDE_RS_UNINSTALL",
-            "CLAUDE_RS_VERIFY",
+            "OMNICLI_NO_MODIFY_PATH",
+            "OMNICLI_REMOVE_NPM",
+            "OMNICLI_RUN",
+            "OMNICLI_UNINSTALL",
+            "OMNICLI_VERIFY",
         ] {
             assert!(!j.lines().any(|l| l.starts_with(&format!("{key}="))), "{key}: {j}");
         }
@@ -178,14 +178,14 @@ fn script_dispatch_preserves_selected_release_directory_and_noninteractive_inten
                 &args[..5],
                 ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
             );
-            assert!(args[5].contains("https://raw.githubusercontent.com/srothgan/claude-code-rust/main/scripts/install/install.ps1"));
-            for value in ["CLAUDE_RS_RELEASE=9.9.9", "CLAUDE_RS_KEEP_NPM=1"] {
+            assert!(args[5].contains("https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1"));
+            for value in ["OMNICLI_RELEASE=9.9.9", "OMNICLI_KEEP_NPM=1"] {
                 assert!(j.lines().any(|l| l == value));
             }
             for (key, expected) in [
-                ("CLAUDE_RS_INSTALL_DIR", directory.display().to_string()),
-                ("CLAUDE_RS_UPDATE", "1".into()),
-                ("CLAUDE_RS_UPDATE_PARENT_PID", pid.to_string()),
+                ("OMNICLI_INSTALL_DIR", directory.display().to_string()),
+                ("OMNICLI_UPDATE", "1".into()),
+                ("OMNICLI_UPDATE_PARENT_PID", pid.to_string()),
             ] {
                 let value = j.lines().find_map(|l| l.strip_prefix(&format!("{key}=")));
                 assert_eq!(value, inplace.then_some(expected.as_str()));
@@ -201,15 +201,15 @@ fn script_dispatch_preserves_selected_release_directory_and_noninteractive_inten
             }
             assert_eq!(args, expected);
             for key in [
-                "CLAUDE_RS_RELEASE",
-                "CLAUDE_RS_INSTALL_DIR",
-                "CLAUDE_RS_BIN_DIR",
-                "CLAUDE_RS_UPDATE",
+                "OMNICLI_RELEASE",
+                "OMNICLI_INSTALL_DIR",
+                "OMNICLI_BIN_DIR",
+                "OMNICLI_UPDATE",
             ] {
                 assert!(!j.lines().any(|l| l.starts_with(&format!("{key}="))));
             }
             let download = std::fs::read_to_string(f.path("download-journal")).unwrap();
-            assert!(download.contains("arg=https://raw.githubusercontent.com/srothgan/claude-code-rust/main/scripts/install/install.sh"));
+            assert!(download.contains("arg=https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh"));
             let script = PathBuf::from(std::fs::read_to_string(f.path("download-path")).unwrap());
             assert!(!script.parent().unwrap().exists(), "temporary download cleaned up");
         }

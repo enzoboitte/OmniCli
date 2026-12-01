@@ -1,6 +1,6 @@
 # Help
 
-Claude Code Rust has two built-in help paths:
+Omni Code CLI has two built-in help paths:
 
 ```text
 /help

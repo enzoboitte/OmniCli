@@ -303,7 +303,7 @@ pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
         name: "/model",
         usage: "Usage: /model",
         short_description: "Set session model",
-        long_description: "Open the picker of the models advertised by the active session, from every connected provider; Enter switches to the highlighted model, the conversation continues and the choice is restored at the next start.",
+        long_description: "Open the full-screen list of the models of every connected provider, grouped by provider and account, with a search field; Enter switches to the highlighted model, the conversation continues and the choice is restored at the next start.",
         args: NO_ARGS,
     },
     AppSlashCommandSpec {
@@ -311,7 +311,7 @@ pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
         name: "/providers",
         usage: "Usage: /providers",
         short_description: "Manage AI providers and accounts",
-        long_description: "Show the AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat) and open a menu to add, edit or remove accounts. Keys and tokens are kept in the OS keychain.",
+        long_description: "Open the full-screen view of the AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat) to add, edit or remove accounts. Keys and tokens are kept in the OS keychain.",
         args: NO_ARGS,
     },
     AppSlashCommandSpec {
@@ -432,7 +432,6 @@ impl AppSlashCommand {
                     SubmissionClass::Invalid
                 }
             }
-            Self::Providers if args.len() <= 1 => SubmissionClass::Informational,
             Self::Copy | Self::Providers => {
                 if args.is_empty() {
                     SubmissionClass::Informational

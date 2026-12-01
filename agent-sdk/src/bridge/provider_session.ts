@@ -5,13 +5,18 @@ import type {
   BridgeCommand,
   BridgeEvent,
   CurrentModel,
+  EffortLevel,
+  McpServerStatus,
   PermissionOutcome,
   ProviderConfig,
+  QuestionOutcome,
   ProviderStatus,
   SessionLaunchSettings,
+  SessionUpdate,
+  StructuredModelUsageWindow,
   ToolCall,
 } from "../types.js";
-import { emitSessionUpdate, setBridgeEventTap, slashError, writeEvent } from "./events.js";
+import { emitQuestionRequestEvent, emitSessionUpdate, setBridgeEventTap, slashError, writeEvent } from "./events.js";
 import { bridgeLogger, LOG_TARGETS } from "./logger.js";
 import { contentFromPrompt } from "./message_handlers.js";
 import {
@@ -31,8 +36,18 @@ import {
   type CatalogModel,
   type ProviderPermissionDecision,
   type ProviderSessionHandle,
+  type ProviderUserInputRequest,
+  type ProviderUserInputResponse,
   type ResolvedEndpoint,
 } from "./provider_catalog.js";
+import { createToolCall } from "./tooling.js";
+import {
+  claudeMcpServers,
+  claudeSkillDirectories,
+  expandBuiltinPrompt,
+  expandCustomCommand,
+  providerCommands,
+} from "./provider_claude_config.js";
 import { closeAllSessions } from "./session_lifecycle.js";
 import { asRecordOrNull } from "./shared.js";
 
@@ -42,9 +57,15 @@ interface ProviderRuntimeEvent {
 }
 
 interface QueuedPrompt {
+  kind: "prompt" | "compact";
   messageUuid: string;
   prompt: string;
   attachments: Array<{ type: "blob"; data: string; mimeType: string }>;
+}
+
+interface PendingProviderQuestion {
+  labels: string[];
+  resolve: (outcome: QuestionOutcome) => void;
 }
 
 interface TranscriptEntry {
@@ -82,11 +103,17 @@ interface LogicalSession {
   streamedMessages: Set<string>;
   responseStarted: boolean;
   pendingPermissions: Map<string, (decision: ProviderPermissionDecision) => void>;
+  pendingQuestions: Map<string, PendingProviderQuestion>;
+  /** Runtime tool calls of the provider's own `ask_user` tool, shown as a question instead. */
+  hiddenToolCalls: Set<string>;
   transcript: TranscriptEntry[];
   /** Per origin, how much of the transcript that runtime has already seen. */
   seen: Map<string, number>;
   assistantText: string;
   turnOrigin?: string;
+  /** The Claude runtime answers a local command: keep its output out of the shared transcript. */
+  discardReply: boolean;
+  effort?: EffortLevel;
   closing: boolean;
 }
 
@@ -186,6 +213,9 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, auto
     streamedMessages: new Set(),
     responseStarted: false,
     pendingPermissions: new Map(),
+    pendingQuestions: new Map(),
+    hiddenToolCalls: new Set(),
+    discardReply: false,
     transcript: [],
     seen: new Map(),
     assistantText: "",
@@ -243,6 +273,7 @@ async function startProviderSession(
     requestId,
   );
   emitSessionUpdate(session.sessionId, { type: "providers_update", providers: providerStatuses(session) });
+  emitSessionUpdate(session.sessionId, { type: "available_commands_update", commands: providerCommands(cwd), source: "supportedCommands", generation: 1 });
 }
 
 function failProviderStart(config: ProviderConfig, message: string, requestId: string | undefined): void {
@@ -306,6 +337,10 @@ function rejectPendingPermissions(session: LogicalSession): void {
     resolve({ kind: "reject", feedback: "Session closed." });
   }
   session.pendingPermissions.clear();
+  for (const pending of session.pendingQuestions.values()) {
+    pending.resolve({ outcome: "cancelled" });
+  }
+  session.pendingQuestions.clear();
 }
 
 async function closeGroup(session: LogicalSession): Promise<void> {
@@ -357,12 +392,10 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   }
   const key = groupKey(copilot, byok);
   const handle = await providerBackend().openSession({
-    ...(copilot ? { copilot } : {}),
-    byok: byok.map((entry) => ({ endpoint: entry.endpoint, models: entry.models })),
-    model: model.sdkId,
-    cwd: session.cwd,
+    ...sessionOptions(session, model, copilot, byok),
     onPermission: (request) =>
       session.autoApprove ? Promise.resolve({ kind: "approve-once" }) : requestPermission(session, request),
+    onUserInput: (request) => askUser(session, request),
   });
   await closeGroup(session);
   const group: ProviderGroup = { key, handle, ...(copilot ? { copilot } : {}), unsubscribe: () => undefined };
@@ -373,12 +406,31 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   session.providerModel = model.id;
 }
 
+function sessionOptions(
+  session: LogicalSession,
+  model: CatalogModel,
+  copilot: ResolvedEndpoint | undefined,
+  byok: CatalogEntry[],
+) {
+  const effort = session.effort && model.supported_effort_levels.includes(session.effort) ? session.effort : undefined;
+  return {
+    ...(copilot ? { copilot } : {}),
+    byok: byok.map((entry) => ({ endpoint: entry.endpoint, models: entry.models })),
+    model: model.sdkId,
+    cwd: session.cwd,
+    skillDirectories: claudeSkillDirectories(session.cwd),
+    mcpServers: claudeMcpServers(session.cwd),
+    ...(effort ? { reasoningEffort: effort } : {}),
+  };
+}
+
 /** Point the session at a provider model, reusing its SDK session when it can serve the model. */
 async function switchToProviderModel(session: LogicalSession, model: CatalogModel): Promise<void> {
   if (session.activeMessageUuid) throw new Error("wait for the current turn to finish");
   const group = session.group;
   if (group && group.key === groupKey(copilotFor(session, model), byokEntries())) {
-    await group.handle.setModel(model.sdkId);
+    const effort = session.effort && model.supported_effort_levels.includes(session.effort) ? session.effort : undefined;
+    await group.handle.setModel(model.sdkId, effort ? { reasoningEffort: effort } : undefined);
     session.providerModel = model.id;
     return;
   }
@@ -414,10 +466,7 @@ async function handleSharedCommand(
       session.autoApprove = command.mode === "bypassPermissions";
       return false;
     case "prompt":
-      if (session.backend === "provider") {
-        enqueuePrompt(session, command, requestId);
-        return true;
-      }
+      if (session.backend === "provider") return enqueuePrompt(session, command, requestId);
       injectIntoClaudePrompt(session, command);
       return false;
     case "cancel_turn":
@@ -428,10 +477,21 @@ async function handleSharedCommand(
       if (!session.pendingPermissions.has(command.tool_call_id)) return false;
       resolvePermission(session, command.tool_call_id, command.outcome);
       return true;
+    case "question_response":
+      if (!session.pendingQuestions.has(command.tool_call_id)) return false;
+      resolveQuestion(session, command.tool_call_id, command.outcome);
+      return true;
     case "get_context_usage":
     case "get_status_snapshot":
+    case "set_effort":
+    case "side_question":
+    case "get_usage":
       if (session.backend !== "provider") return false;
       await handleProviderOnlyCommand(session, command, requestId);
+      return true;
+    case "export_session_history":
+      if (!session.transcript.some((entry) => entry.origin !== CLAUDE_ORIGIN)) return false;
+      exportTranscript(session, requestId);
       return true;
     default:
       return false;
@@ -453,6 +513,10 @@ async function setProviderModel(session: LogicalSession, model: CatalogModel, re
 async function cancelProviderTurn(session: LogicalSession, requestId: string | undefined): Promise<void> {
   const stillQueued = session.queue.map((entry) => entry.messageUuid);
   session.queue = [];
+  for (const [toolCallId, pending] of session.pendingQuestions) {
+    session.pendingQuestions.delete(toolCallId);
+    pending.resolve({ outcome: "cancelled" });
+  }
   if (session.activeMessageUuid && session.group) {
     try {
       await session.group.handle.abort();
@@ -480,6 +544,9 @@ async function handleProviderOnlyCommand(
     case "cancel_turn":
       await cancelProviderTurn(session, requestId);
       return;
+    case "set_effort":
+      await setProviderEffort(session, command.effort, requestId);
+      return;
     case "set_model": {
       const model = catalogModel(command.model);
       if (!model) {
@@ -499,7 +566,7 @@ async function handleProviderOnlyCommand(
       writeEvent({ event: "context_usage", session_id: sessionId, ...(session.contextPercentage !== undefined ? { percentage: session.contextPercentage } : {}) }, requestId);
       return;
     case "get_usage":
-      writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `Usage is not available for ${label}.` }, requestId);
+      await reportUsage(session, label, requestId);
       return;
     case "list_subagents":
       writeEvent({ event: "subagents_listed", session_id: sessionId, agent_ids: [] }, requestId);
@@ -508,22 +575,24 @@ async function handleProviderOnlyCommand(
       writeEvent({ event: "rewind_targets", session_id: sessionId, targets: [] }, requestId);
       return;
     case "export_session_history":
-      writeEvent({ event: "session_history_export", session_id: sessionId, updates: [], last: true, omitted_updates: 0 }, requestId);
+      exportTranscript(session, requestId);
       return;
     case "inspect_settings":
     case "mutate_setting":
       writeEvent({ event: "settings_result", session_id: sessionId, result: { persistence: "not_requested", application: "blocked", error: `Settings are managed by Claude sessions, not ${label}.` } }, requestId);
       return;
     case "mcp_status":
-      writeEvent({ event: "mcp_snapshot", session_id: sessionId, servers: [], auth_capabilities: { authenticate: false, clear_auth: false, submit_oauth_callback_url: false } }, requestId);
+      writeEvent({ event: "mcp_snapshot", session_id: sessionId, servers: await mcpServers(session), auth_capabilities: { authenticate: false, clear_auth: false, submit_oauth_callback_url: false } }, requestId);
       return;
     case "side_question":
-      writeEvent({ event: "btw_failed", session_id: sessionId, btw_id: command.btw_id, question: command.question, error: `Side questions are not available for ${label}.` }, requestId);
+      void answerSideQuestion(session, command.btw_id, command.question, requestId);
       return;
     case "rename_session":
       emitSessionUpdate(sessionId, { type: "session_title_update", title: command.title }, requestId);
       return;
     case "question_response":
+      resolveQuestion(session, command.tool_call_id, command.outcome);
+      return;
     case "user_dialog_response":
     case "elicitation_response":
       return;
@@ -587,6 +656,10 @@ function injectIntoClaudePrompt(session: LogicalSession, command: Extract<Bridge
 function commitAssistantTurn(session: LogicalSession): void {
   const text = session.assistantText.trim();
   session.assistantText = "";
+  if (session.discardReply) {
+    session.discardReply = false;
+    return;
+  }
   if (!text) return;
   const origin = session.turnOrigin ?? currentOrigin(session);
   session.transcript.push({ role: "assistant", text, origin, model: currentModelId(session) });
@@ -686,8 +759,8 @@ function currentModelFor(model: CatalogModel | undefined): CurrentModel {
     resolved_id: model?.id ?? "provider",
     display_name_short: name,
     display_name_long: `${name} (${label}${account})`,
-    supports_effort: false,
-    supported_effort_levels: [],
+    supports_effort: model?.supports_effort ?? false,
+    supported_effort_levels: model?.supported_effort_levels ?? [],
     is_authoritative: true,
   };
 }
@@ -718,11 +791,12 @@ function accountFor(entry: CatalogEntry | undefined): AccountInfo {
 
 // --- Provider turns -------------------------------------------------------------------------
 
+/** Queue a prompt for the provider; false hands it to the Claude runtime of a shared session. */
 function enqueuePrompt(
   session: LogicalSession,
   command: Extract<BridgeCommand, { command: "prompt" }>,
   requestId: string | undefined,
-): void {
+): boolean {
   const text: string[] = [];
   const attachments: QueuedPrompt["attachments"] = [];
   for (const block of contentFromPrompt(command)) {
@@ -731,17 +805,44 @@ function enqueuePrompt(
       attachments.push({ type: "blob", data: block.source.data, mimeType: block.source.media_type });
     }
   }
-  if (text.length === 0 && attachments.length === 0) {
-    writeEvent({ event: "user_message_rejected", session_id: session.sessionId, message_uuid: command.message_uuid, reason: "prompt contained no supported content" }, requestId);
-    return;
+  const reject = (reason: string) => {
+    writeEvent({ event: "user_message_rejected", session_id: session.sessionId, message_uuid: command.message_uuid, reason }, requestId);
+    return true;
+  };
+  if (text.length === 0 && attachments.length === 0) return reject("prompt contained no supported content");
+  let userText = text.join("\n\n");
+  const slash = /^\s*\/([A-Za-z][\w:.-]*)(?:\s+([\s\S]*))?$/.exec(userText);
+  if (slash) {
+    const name = (slash[1] as string).toLowerCase();
+    const args = (slash[2] ?? "").trim();
+    if (name === "compact") {
+      session.queue.push({ kind: "compact", messageUuid: command.message_uuid, prompt: args, attachments: [] });
+      writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
+      dispatchNextPrompt(session);
+      return true;
+    }
+    const expanded = expandBuiltinPrompt(name, args) ?? expandCustomCommand(session.cwd, slash[1] as string, args);
+    if (expanded) {
+      userText = expanded.prompt;
+    } else if (session.claude) {
+      // A Claude Code command that does not need the model (/cost, /color, /memory...): Claude runs it.
+      session.discardReply = true;
+      session.turnOrigin = CLAUDE_ORIGIN;
+      return false;
+    } else {
+      const entry = currentEntry(session);
+      const label = entry ? PROVIDER_LABELS[entry.endpoint.kind] : "this provider";
+      return reject(`/${slash[1]} needs a Claude session and is not available in a ${label}-only session.`);
+    }
   }
   const origin = currentOrigin(session);
   const context = takeContext(session, origin);
-  recordUserPrompt(session, text.join("\n\n"));
-  const prompt = context ? `${context}\n\n${text.join("\n\n")}` : text.join("\n\n");
-  session.queue.push({ messageUuid: command.message_uuid, prompt, attachments });
+  recordUserPrompt(session, userText);
+  const prompt = context ? `${context}\n\n${userText}` : userText;
+  session.queue.push({ kind: "prompt", messageUuid: command.message_uuid, prompt, attachments });
   writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
   dispatchNextPrompt(session);
+  return true;
 }
 
 function dispatchNextPrompt(session: LogicalSession): void {
@@ -760,6 +861,10 @@ function dispatchNextPrompt(session: LogicalSession): void {
     finishTurn(session, false);
     return;
   }
+  if (next.kind === "compact") {
+    void compactProviderSession(session, group, next.prompt);
+    return;
+  }
   group.handle
     .send({ prompt: next.prompt, ...(next.attachments.length > 0 ? { attachments: next.attachments } : {}) })
     .catch((error: unknown) => {
@@ -767,6 +872,30 @@ function dispatchNextPrompt(session: LogicalSession): void {
       session.turnError = errorMessage(error);
       finishTurn(session, false);
     });
+}
+
+async function compactProviderSession(session: LogicalSession, group: ProviderGroup, instructions: string): Promise<void> {
+  const id = session.sessionId;
+  const compact = group.handle.rpc?.history?.compact;
+  emitSessionUpdate(id, { type: "compaction_update", phase: "started" });
+  const started = Date.now();
+  try {
+    if (!compact) throw new Error("this provider runtime cannot compact its history");
+    const result = await compact({ trigger: "manual", ...(instructions ? { customInstructions: instructions } : {}) });
+    if (!result.success) throw new Error("the conversation could not be compacted");
+    emitSessionUpdate(id, {
+      type: "compaction_update",
+      phase: "boundary",
+      trigger: "manual",
+      pre_tokens: result.tokensRemoved,
+      duration_ms: Date.now() - started,
+    });
+    emitSessionUpdate(id, { type: "compaction_update", phase: "finished", result: "success" });
+    session.seen.set(group.key, session.transcript.length);
+  } catch (error) {
+    emitSessionUpdate(id, { type: "compaction_update", phase: "finished", result: "failed", error_code: "unknown", error: errorMessage(error) });
+  }
+  if (session.group === group) finishTurn(session, false);
 }
 
 function finishTurn(session: LogicalSession, aborted: boolean): void {
@@ -820,8 +949,12 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
     case "tool.execution_start": {
       const toolCallId = stringField(data, "toolCallId");
       if (!toolCallId) return;
-      startResponse(session);
       const toolName = stringField(data, "toolName") ?? "tool";
+      if (isAskUserTool(toolName)) {
+        session.hiddenToolCalls.add(toolCallId);
+        return;
+      }
+      startResponse(session);
       emitSessionUpdate(id, {
         type: "tool_call",
         tool_call: {
@@ -838,7 +971,7 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
     }
     case "tool.execution_complete": {
       const toolCallId = stringField(data, "toolCallId");
-      if (!toolCallId) return;
+      if (!toolCallId || session.hiddenToolCalls.delete(toolCallId)) return;
       const result = asRecordOrNull(data.result);
       const error = asRecordOrNull(data.error);
       const output = data.success === false
@@ -879,6 +1012,118 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
   }
 }
 
+// --- Session features -----------------------------------------------------------------------
+
+async function setProviderEffort(session: LogicalSession, effort: EffortLevel | null, requestId: string | undefined): Promise<void> {
+  const model = catalogModel(session.providerModel ?? "");
+  if (effort !== null && (!model?.supports_effort || !model.supported_effort_levels.includes(effort))) {
+    slashError(session.sessionId, "failed to set effort: Choose an effort level supported by the current model.", requestId);
+    return;
+  }
+  if (session.activeMessageUuid) {
+    slashError(session.sessionId, "failed to set effort: wait for the current turn to finish", requestId);
+    return;
+  }
+  try {
+    if (model && session.group) await session.group.handle.setModel(model.sdkId, effort ? { reasoningEffort: effort } : undefined);
+  } catch (error) {
+    slashError(session.sessionId, `failed to set effort: ${errorMessage(error)}`, requestId);
+    return;
+  }
+  session.effort = effort ?? undefined;
+  emitSessionUpdate(session.sessionId, { type: "config_option_update", option_id: "effortLevel", value: effort }, requestId);
+}
+
+async function reportUsage(session: LogicalSession, label: string, requestId: string | undefined): Promise<void> {
+  const sessionId = session.sessionId;
+  const quota = session.group?.handle.rpc?.quota?.get;
+  if (!session.group?.copilot || !quota) {
+    writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `${label} does not report usage limits.` }, requestId);
+    return;
+  }
+  try {
+    const { snapshots } = await quota();
+    const windows: StructuredModelUsageWindow[] = [];
+    for (const [name, snapshot] of Object.entries(snapshots)) {
+      if (!snapshot || snapshot.isUnlimitedEntitlement) continue;
+      windows.push({
+        display_name: name.replaceAll("_", " "),
+        utilization: Math.max(0, Math.min(100, 100 - snapshot.remainingPercentage)),
+        ...(snapshot.resetDateEpochMs ? { resets_at: new Date(snapshot.resetDateEpochMs).toISOString() } : {}),
+      });
+    }
+    writeEvent({
+      event: "usage_snapshot",
+      session_id: sessionId,
+      snapshot: { subscription_type: "GitHub Copilot", rate_limits_available: windows.length > 0, model_scoped: windows },
+    }, requestId);
+  } catch (error) {
+    writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `failed to read Copilot usage: ${errorMessage(error)}` }, requestId);
+  }
+}
+
+function exportTranscript(session: LogicalSession, requestId: string | undefined): void {
+  const updates: SessionUpdate[] = session.transcript.map((entry) => entry.role === "user"
+    ? { type: "user_message_chunk", content: { type: "text", text: entry.text } }
+    : { type: "agent_message_chunk", content: { type: "text", text: entry.text } });
+  writeEvent({ event: "session_history_export", session_id: session.sessionId, updates, last: true, omitted_updates: 0 }, requestId);
+}
+
+const MCP_STATES: ReadonlySet<string> = new Set(["connected", "failed", "needs-auth", "pending", "disabled"]);
+
+async function mcpServers(session: LogicalSession): Promise<McpServerStatus[]> {
+  const configured = claudeMcpServers(session.cwd);
+  let live: Array<{ name: string; status: string; error?: string }> = [];
+  try {
+    live = (await session.group?.handle.rpc?.mcp?.list?.())?.servers ?? [];
+  } catch {
+    live = [];
+  }
+  return Object.keys(configured).map((name) => {
+    const state = live.find((server) => server.name === name);
+    const status = state && MCP_STATES.has(state.status) ? state.status as McpServerStatus["status"] : "pending";
+    return { name, status, ...(state?.error ? { error: state.error } : {}), tools: [] };
+  });
+}
+
+/** `/btw`: answer from a throwaway session that sees the conversation but cannot touch the workspace. */
+async function answerSideQuestion(session: LogicalSession, btwId: string, question: string, requestId: string | undefined): Promise<void> {
+  const sessionId = session.sessionId;
+  const fail = (error: string) =>
+    writeEvent({ event: "btw_failed", session_id: sessionId, btw_id: btwId, question, error }, requestId);
+  const model = catalogModel(session.providerModel ?? "");
+  if (!model) {
+    fail("no provider model is selected");
+    return;
+  }
+  let handle: ProviderSessionHandle | undefined;
+  try {
+    handle = await providerBackend().openSession({
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      mcpServers: {},
+      skillDirectories: [],
+      onPermission: () => Promise.resolve({ kind: "reject", feedback: "Side questions cannot use tools." }),
+    });
+    if (!handle.sendAndWait) throw new Error("this provider runtime cannot answer side questions");
+    const history = session.transcript.slice(-40).map((entry) =>
+      `${entry.role === "user" ? "User" : "Assistant"}: ${entry.text.slice(0, ENTRY_CHAR_LIMIT)}`).join("\n\n");
+    const prompt = [
+      history ? `<conversation_context>\n${history}\n</conversation_context>\n` : "",
+      "This is a quick side question about the conversation above. Answer it directly and briefly, without using tools.",
+      "",
+      question,
+    ].join("\n");
+    const reply = await handle.sendAndWait({ prompt }, 180_000);
+    const answer = reply?.data?.content?.trim();
+    if (!answer) throw new Error("the model returned no answer");
+    writeEvent({ event: "btw_result", session_id: sessionId, btw_id: btwId, question, answer, metadata: { synthetic: false } }, requestId);
+  } catch (error) {
+    fail(errorMessage(error));
+  } finally {
+    if (handle) await ignoreErrors(() => (handle as ProviderSessionHandle).disconnect());
+  }
+}
+
 // --- Permissions ----------------------------------------------------------------------------
 
 function requestPermission(
@@ -902,6 +1147,76 @@ function requestPermission(
       },
     });
   });
+}
+
+// --- Questions ------------------------------------------------------------------------------
+
+function isAskUserTool(toolName: string): boolean {
+  return /^(ask_user|askuser|ask_user_question|askuserquestion)$/i.test(toolName);
+}
+
+/** Show the provider's `ask_user` question with the same inline UI as Claude's AskUserQuestion. */
+async function askUser(session: LogicalSession, request: ProviderUserInputRequest): Promise<ProviderUserInputResponse> {
+  const declined = { answer: "The user declined to answer.", wasFreeform: true };
+  if (session.closing) return declined;
+  const toolCallId = `ask-user-${randomUUID()}`;
+  const labels = (request.choices ?? []).filter((choice) => choice.trim().length > 0);
+  const question = request.question.trim() || "The assistant has a question.";
+  const options = labels.map((label) => ({ label, description: "" }));
+  const toolCall = createToolCall(toolCallId, "AskUserQuestion", {
+    questions: [{ question, header: "Question", multiSelect: false, options }],
+  });
+  startResponse(session);
+  emitSessionUpdate(session.sessionId, { type: "tool_call", tool_call: { ...toolCall, status: "in_progress" } });
+  const outcome = await new Promise<QuestionOutcome>((resolve) => {
+    session.pendingQuestions.set(toolCallId, { labels, resolve });
+    emitQuestionRequestEvent(session.sessionId, {
+      tool_call: toolCall,
+      prompt: {
+        question,
+        header: "Question",
+        multi_select: false,
+        options: labels.map((label, index) => ({ option_id: `question_${index}`, label, description: "" })),
+      },
+      question_index: 0,
+      total_questions: 1,
+    });
+  });
+  if (outcome.outcome !== "answered") {
+    emitQuestionResult(session, toolCallId, "failed", "Question cancelled");
+    return declined;
+  }
+  const chosen = outcome.selected_option_ids
+    .map((id) => labels[Number(id.replace("question_", ""))])
+    .filter((label): label is string => typeof label === "string");
+  const notes = outcome.annotation?.notes?.trim();
+  let response: ProviderUserInputResponse;
+  if (notes) {
+    response = { answer: chosen.length > 0 ? `${chosen.join(", ")}: ${notes}` : notes, wasFreeform: true };
+  } else if (chosen.length > 0) {
+    response = { answer: chosen.join(", "), wasFreeform: false };
+  } else {
+    response = { answer: "The user skipped this question.", wasFreeform: true };
+  }
+  emitQuestionResult(session, toolCallId, "completed", `${question}\n-> ${response.answer}`);
+  return response;
+}
+
+function emitQuestionResult(session: LogicalSession, toolCallId: string, status: "completed" | "failed", text: string): void {
+  emitSessionUpdate(session.sessionId, {
+    type: "tool_call_update",
+    tool_call_update: {
+      tool_call_id: toolCallId,
+      fields: { status, raw_output: text, content: [{ type: "content", content: { type: "text", text } }] },
+    },
+  });
+}
+
+function resolveQuestion(session: LogicalSession, toolCallId: string, outcome: QuestionOutcome): void {
+  const pending = session.pendingQuestions.get(toolCallId);
+  if (!pending) return;
+  session.pendingQuestions.delete(toolCallId);
+  pending.resolve(outcome);
 }
 
 function resolvePermission(session: LogicalSession, toolCallId: string, outcome: PermissionOutcome): void {

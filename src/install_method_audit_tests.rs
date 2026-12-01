@@ -7,9 +7,9 @@ fn write(path: &Path, bytes: &str) {
 #[test]
 fn archive_ownership_requires_each_file_and_the_root_identity() {
     #[cfg(windows)]
-    let runtime = "claude-rs-bridge-bun.exe";
+    let runtime = "omnicli-bridge-bun.exe";
     #[cfg(not(windows))]
-    let runtime = "claude-rs-bridge-bun";
+    let runtime = "omnicli-bridge-bun";
     for defect in [
         "none",
         "runtime-missing",
@@ -22,7 +22,7 @@ fn archive_ownership_requires_each_file_and_the_root_identity() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("selected install root");
-        let exe = root.join("claude-rs");
+        let exe = root.join("omnicli");
         write(&exe, "binary");
         for (name, prefix) in [(runtime, "runtime"), ("agent-sdk/dist/bridge.js", "bridge")] {
             if defect == format!("{prefix}-missing") {
@@ -38,7 +38,7 @@ fn archive_ownership_requires_each_file_and_the_root_identity() {
             "package-missing" => {}
             "package-malformed" => write(&root.join("package.json"), "{broken"),
             "package-wrong" => write(&root.join("package.json"), r#"{"name":"unowned"}"#),
-            _ => write(&root.join("package.json"), r#"{"name":"claude-code-rust"}"#),
+            _ => write(&root.join("package.json"), r#"{"name":"omni-code-cli"}"#),
         }
         assert_eq!(
             detect_install_method_for_exe(&exe),
@@ -54,16 +54,16 @@ fn archive_ownership_requires_each_file_and_the_root_identity() {
 #[test]
 fn npm_ownership_comes_from_supported_identity_and_bin_location() {
     for (identity, bin, expected) in [
-        (Some(r#"{"name":"@srothgan/claude-code-rust-win32-x64-msvc"}"#), true, InstallMethod::Npm),
+        (Some(r#"{"name":"@enzoboitte/OmniCli-win32-x64-msvc"}"#), true, InstallMethod::Npm),
         (
-            Some(r#"{"name":"@srothgan/claude-code-rust-linux-arm64-gnu"}"#),
+            Some(r#"{"name":"@enzoboitte/OmniCli-linux-arm64-gnu"}"#),
             true,
             InstallMethod::Npm,
         ),
-        (Some(r#"{"name":"@srothgan/claude-code-rust-darwin-arm64"}"#), true, InstallMethod::Npm),
-        (Some(r#"{"name":"@srothgan/claude-code-rust-unofficial"}"#), true, InstallMethod::Unknown),
+        (Some(r#"{"name":"@enzoboitte/OmniCli-darwin-arm64"}"#), true, InstallMethod::Npm),
+        (Some(r#"{"name":"@enzoboitte/OmniCli-unofficial"}"#), true, InstallMethod::Unknown),
         (
-            Some(r#"{"name":"@srothgan/claude-code-rust-win32-x64-msvc"}"#),
+            Some(r#"{"name":"@enzoboitte/OmniCli-win32-x64-msvc"}"#),
             false,
             InstallMethod::Unknown,
         ),
@@ -72,8 +72,8 @@ fn npm_ownership_comes_from_supported_identity_and_bin_location() {
         (None, false, InstallMethod::Unknown),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("node_modules/@srothgan/claude-code-rust-win32-x64-msvc");
-        let exe = root.join(if bin { "bin/claude-rs" } else { "claude-rs" });
+        let root = directory.path().join("node_modules/@enzoboitte/OmniCli-win32-x64-msvc");
+        let exe = root.join(if bin { "bin/omnicli" } else { "omnicli" });
         write(&exe, "binary");
         if let Some(identity) = identity {
             write(&root.join("package.json"), identity);

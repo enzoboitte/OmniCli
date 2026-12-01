@@ -183,11 +183,8 @@ pub fn prepare_submit(app: &mut App) -> bool {
 
     // An empty argument token is a suggestion, not user input. Optional
     // arguments must not silently consume an advertised value on Enter.
-    // The model and provider menus are the exception: Enter applies the highlighted entry.
     let submission = ResolvedSubmission::resolve(app.input.text());
-    let model_picker = matches!(&slash.context, SlashContext::Argument { command, arg_index: 0, .. } if command == "/model" || command == "/providers");
     if matches!(slash.context, SlashContext::Argument { .. })
-        && !model_picker
         && slash.query.is_empty()
         && submission.class() != SubmissionClass::Invalid
     {
@@ -195,7 +192,6 @@ pub fn prepare_submit(app: &mut App) -> bool {
         return true;
     }
 
-    let completing_name = matches!(slash.context, SlashContext::CommandName);
     confirm_selection(app);
     let lines = app.input.lines();
     let row = app.input.cursor_row();
@@ -203,10 +199,7 @@ pub fn prepare_submit(app: &mut App) -> bool {
     let has_remaining_text = lines[row].chars().skip(col).any(|ch| !ch.is_whitespace())
         || lines[row + 1..].iter().any(|line| !line.trim().is_empty());
     let completed = ResolvedSubmission::resolve(app.input.text());
-    // A completed bare `/model` or `/providers` opens its menu; Esc then Enter submits it bare.
-    let opens_picker = completing_name
-        && matches!(&completed, ResolvedSubmission::Slash { name, args, .. } if (name == "/model" || name == "/providers") && args.is_empty());
-    if !has_remaining_text && (opens_picker || completed.class() == SubmissionClass::Invalid) {
+    if !has_remaining_text && completed.class() == SubmissionClass::Invalid {
         // Continue at the end of the draft even when completion reused existing
         // trailing whitespace. Invalid suffixes instead reach normal validation.
         let last_row = lines.len() - 1;

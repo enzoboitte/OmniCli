@@ -11,7 +11,7 @@
 
 **Please do NOT report security vulnerabilities through public GitHub issues.**
 
-Instead, use [GitHub Security Advisories](https://github.com/srothgan/claude-code-rust/security/advisories/new)
+Instead, use [GitHub Security Advisories](https://github.com/enzoboitte/OmniCli/security/advisories/new)
 to report vulnerabilities privately.
 
 Please include:
@@ -29,7 +29,7 @@ Please include:
 
 ## Scope
 
-This policy covers the `claude-rs` binary and its direct dependencies. Vulnerabilities
+This policy covers the `omnicli` binary and its direct dependencies. Vulnerabilities
 in the upstream Agent SDK (`@anthropic-ai/claude-agent-sdk`) or Claude API should be
 reported to their respective maintainers.
 

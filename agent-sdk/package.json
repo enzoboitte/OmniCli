@@ -1,10 +1,10 @@
 {
-  "name": "@srothgan/claude-rs-agent-bridge",
+  "name": "@srothgan/omnicli-agent-bridge",
   "version": "0.0.1",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "description": "NDJSON bridge between claude-code-rust and the Claude Agent SDK",
+  "description": "NDJSON bridge between omni-code-cli and the Claude Agent SDK",
   "main": "dist/bridge.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",

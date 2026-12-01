@@ -9,22 +9,6 @@ pub(super) fn submit_input(app: &mut App) {
         return;
     }
 
-    if let Some(name) = app.provider_secret_prompt.take() {
-        let text = app.input.text();
-        // A slash command abandons the key entry and runs normally.
-        if !text.trim_start().starts_with('/') {
-            app.input.clear();
-            if !text.trim().is_empty() {
-                slash::store_provider_secret(app, &name, text.trim());
-            }
-            return;
-        }
-    }
-    if slash::take_typed_value(app) {
-        return;
-    }
-    slash::forget_unless_providers(app, &app.input.text());
-
     // Dismiss any open mention dropdown
     app.mention = None;
     app.slash.clear();
@@ -120,7 +104,6 @@ fn dispatch_submission(
 ) {
     if slash::try_handle_submission(app, &submission) {
         app.input.clear();
-        slash::reopen_picker(app);
         return;
     }
     dispatch_prompt_turn(app, &submission.into_text(), inline_pastes);
@@ -366,7 +349,7 @@ mod tests {
     #[test]
     fn initial_prompt_waits_for_session_selection_and_preserves_a_typed_draft() {
         use clap::Parser;
-        let cli = crate::Cli::try_parse_from(["claude-rs", "--resume", "--", "initial prompt"])
+        let cli = crate::Cli::try_parse_from(["omnicli", "--resume", "--", "initial prompt"])
             .expect("CLI");
         let (mut app, mut rx) = app_with_connection();
         app.startup = crate::app::state::StartupState::from_cli(&cli);
@@ -1456,7 +1439,7 @@ mod tests {
                 .map(|m| m.id)
                 .collect();
             let cli =
-                crate::Cli::try_parse_from(["claude-rs", "--", "launch request\nwith details"])
+                crate::Cli::try_parse_from(["omnicli", "--", "launch request\nwith details"])
                     .unwrap();
             app.startup = crate::app::state::StartupState::from_cli(&cli);
             app.startup.complete_launch();

@@ -92,13 +92,13 @@ jobs:
             echo "OK: ${package_name}@${VERSION} is not published"
           }
 
-          check_recoverable "claude-code-rust"
-          check_recoverable "@srothgan/claude-code-rust-darwin-arm64"
-          check_recoverable "@srothgan/claude-code-rust-darwin-x64"
-          check_recoverable "@srothgan/claude-code-rust-linux-arm64-gnu"
-          check_recoverable "@srothgan/claude-code-rust-linux-x64-gnu"
-          check_recoverable "@srothgan/claude-code-rust-win32-arm64-msvc"
-          check_recoverable "@srothgan/claude-code-rust-win32-x64-msvc"
+          check_recoverable "omni-code-cli"
+          check_recoverable "@enzoboitte/OmniCli-darwin-arm64"
+          check_recoverable "@enzoboitte/OmniCli-darwin-x64"
+          check_recoverable "@enzoboitte/OmniCli-linux-arm64-gnu"
+          check_recoverable "@enzoboitte/OmniCli-linux-x64-gnu"
+          check_recoverable "@enzoboitte/OmniCli-win32-arm64-msvc"
+          check_recoverable "@enzoboitte/OmniCli-win32-x64-msvc"
 
       - name: Validate Bun runtime manifest
         if: steps.gate.outputs.should_release == 'true'
@@ -127,33 +127,33 @@ jobs:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             package_dir: linux-x64-gnu
-            exe: claude-rs
-            asset: claude-code-rust-x86_64-unknown-linux-gnu
+            exe: omnicli
+            asset: omni-code-cli-x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             package_dir: linux-arm64-gnu
-            exe: claude-rs
-            asset: claude-code-rust-aarch64-unknown-linux-gnu
+            exe: omnicli
+            asset: omni-code-cli-aarch64-unknown-linux-gnu
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             package_dir: win32-x64-msvc
-            exe: claude-rs.exe
-            asset: claude-code-rust-x86_64-pc-windows-msvc.exe
+            exe: omnicli.exe
+            asset: omni-code-cli-x86_64-pc-windows-msvc.exe
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             package_dir: win32-arm64-msvc
-            exe: claude-rs.exe
-            asset: claude-code-rust-aarch64-pc-windows-msvc.exe
+            exe: omnicli.exe
+            asset: omni-code-cli-aarch64-pc-windows-msvc.exe
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             package_dir: darwin-x64
-            exe: claude-rs
-            asset: claude-code-rust-x86_64-apple-darwin
+            exe: omnicli
+            asset: omni-code-cli-x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
             package_dir: darwin-arm64
-            exe: claude-rs
-            asset: claude-code-rust-aarch64-apple-darwin
+            exe: omnicli
+            asset: omni-code-cli-aarch64-apple-darwin
     with:
       runner: ${{ matrix.runner }}
       target: ${{ matrix.target }}
@@ -184,7 +184,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundled-bun-runtimes
-          path: dist-platform/*/bin/claude-rs-bridge-bun*
+          path: dist-platform/*/bin/omnicli-bridge-bun*
           if-no-files-found: error
 
   assemble-npm-packages:
@@ -222,7 +222,7 @@ jobs:
       - name: Restore executable bits for downloaded Unix artifacts
         run: |
           set -euo pipefail
-          find dist-platform -type f \( -name 'claude-rs' -o -name 'claude-rs-bridge-bun' \) -exec chmod 755 {} +
+          find dist-platform -type f \( -name 'omnicli' -o -name 'omnicli-bridge-bun' \) -exec chmod 755 {} +
 
       - name: Install dependencies
         run: npm ci
@@ -270,7 +270,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ needs.verify.outputs.version }}"
           mapfile -t public_assets < <(find dist-install -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | sort)
-          public_assets+=("claude-code-rust-${VERSION}-release-bundle.tar.gz")
+          public_assets+=("omni-code-cli-${VERSION}-release-bundle.tar.gz")
           sha256sum "${public_assets[@]}" > SHA256SUMS
           cat SHA256SUMS
 
@@ -280,7 +280,7 @@ jobs:
           subject-path: |
             dist-install/*.tar.gz
             dist-install/*.zip
-            claude-code-rust-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
+            omni-code-cli-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
             SHA256SUMS
 
       - name: Upload release package set
@@ -292,7 +292,7 @@ jobs:
             dist-npm/manifests/
             dist-pack/
             dist-install/
-            claude-code-rust-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
+            omni-code-cli-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
             release-manifest.json
             SHA256SUMS
             SHA256SUMS.internal
@@ -361,34 +361,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          signer_workflow="srothgan/claude-code-rust/.github/workflows/_release-build.yml@refs/heads/main"
-          gh attestation verify dist-assets/claude-code-rust-x86_64-unknown-linux-gnu \
-            --repo srothgan/claude-code-rust \
+          signer_workflow="enzoboitte/OmniCli/.github/workflows/_release-build.yml@refs/heads/main"
+          gh attestation verify dist-assets/omni-code-cli-x86_64-unknown-linux-gnu \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
-          gh attestation verify dist-assets/claude-code-rust-aarch64-unknown-linux-gnu \
-            --repo srothgan/claude-code-rust \
+          gh attestation verify dist-assets/omni-code-cli-aarch64-unknown-linux-gnu \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
-          gh attestation verify dist-assets/claude-code-rust-x86_64-pc-windows-msvc.exe \
-            --repo srothgan/claude-code-rust \
+          gh attestation verify dist-assets/omni-code-cli-x86_64-pc-windows-msvc.exe \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
-          gh attestation verify dist-assets/claude-code-rust-aarch64-pc-windows-msvc.exe \
-            --repo srothgan/claude-code-rust \
+          gh attestation verify dist-assets/omni-code-cli-aarch64-pc-windows-msvc.exe \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
-          gh attestation verify dist-assets/claude-code-rust-x86_64-apple-darwin \
-            --repo srothgan/claude-code-rust \
+          gh attestation verify dist-assets/omni-code-cli-x86_64-apple-darwin \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
-          gh attestation verify dist-assets/claude-code-rust-aarch64-apple-darwin \
-            --repo srothgan/claude-code-rust \
+          gh attestation verify dist-assets/omni-code-cli-aarch64-apple-darwin \
+            --repo enzoboitte/OmniCli \
             --signer-workflow "$signer_workflow" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
@@ -398,16 +398,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          signer_workflow="srothgan/claude-code-rust/.github/workflows/release.yml@refs/heads/main"
+          signer_workflow="enzoboitte/OmniCli/.github/workflows/release.yml@refs/heads/main"
           VERSION="${{ needs.verify.outputs.version }}"
           for subject in \
             dist-install/*.tar.gz \
             dist-install/*.zip \
-            "claude-code-rust-${VERSION}-release-bundle.tar.gz" \
+            "omni-code-cli-${VERSION}-release-bundle.tar.gz" \
             SHA256SUMS
           do
             gh attestation verify "$subject" \
-              --repo srothgan/claude-code-rust \
+              --repo enzoboitte/OmniCli \
               --signer-workflow "$signer_workflow" \
               --source-ref refs/heads/main \
               --deny-self-hosted-runners
@@ -484,8 +484,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ needs.verify.outputs.version }}"
-          package_name="claude-code-rust"
-          tarball="./dist-pack/claude-code-rust-${{ needs.verify.outputs.version }}.tgz"
+          package_name="omni-code-cli"
+          tarball="./dist-pack/omni-code-cli-${{ needs.verify.outputs.version }}.tgz"
           if [ ! -f "$tarball" ]; then
             echo "::error::Missing npm package tarball: $tarball"
             exit 1
@@ -534,7 +534,7 @@ jobs:
             {
               echo "Release ${{ needs.verify.outputs.tag }}"
               echo
-              echo "Automated npm platform-package release for claude-code-rust $VERSION."
+              echo "Automated npm platform-package release for omni-code-cli $VERSION."
             } > release-notes.md
           fi
 
@@ -555,7 +555,7 @@ jobs:
           TAG="${{ needs.verify.outputs.tag }}"
           VERSION="${{ needs.verify.outputs.version }}"
           mapfile -t release_assets < <(find dist-install -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | sort)
-          release_assets+=("claude-code-rust-${VERSION}-release-bundle.tar.gz")
+          release_assets+=("omni-code-cli-${VERSION}-release-bundle.tar.gz")
           release_assets+=(SHA256SUMS)
           gh release create "$TAG" "${release_assets[@]}" \
             --draft \
@@ -576,4 +576,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release edit "${{ needs.verify.outputs.tag }}" --draft=false --repo srothgan/claude-code-rust
+          gh release edit "${{ needs.verify.outputs.tag }}" --draft=false --repo enzoboitte/OmniCli

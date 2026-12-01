@@ -9,7 +9,7 @@ import { buildQueryOptions } from "./session_lifecycle.js";
 import { AsyncQueue } from "./shared.js";
 
 test("bundled MCP configuration uses initialize while an external runtime keeps argv delivery", async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "claude-rs-mcp-delivery-"));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omnicli-mcp-delivery-"));
   const peer = path.join(directory, "peer.cjs");
   await fs.writeFile(peer, `
 const fs = require("node:fs");

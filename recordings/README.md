@@ -17,7 +17,7 @@ The build context is the repository root, so the current working tree is recorde
 
 - `demo.tape` — the VHS script: terminal size, theme, and the typed input.
 - `compose.yml` — mounts that keep runs reproducible: scripted `CLAUDE.md`, `main` as `.git/HEAD`, pre-accepted trust dialog, and the host `~/.claude/.credentials.json` for auth.
-- `Dockerfile` — builds `claude-rs`, the bridge, and the Bun runtime on top of the VHS image.
+- `Dockerfile` — builds `omnicli`, the bridge, and the Bun runtime on top of the VHS image.
 - `inspection/` — screenshots kept from earlier tuning passes.
 
 ## Notes

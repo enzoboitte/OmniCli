@@ -7,7 +7,7 @@ import { inspectSettings, mutateSetting } from "./settings_service.js";
 import type { Json, SettingsSnapshot } from "../types.js";
 
 test("MCP hook failure policy saves, reloads, resets and rejects invalid values without changing sibling fields", async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "claude-rs-mcp-hook-"));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omnicli-mcp-hook-"));
   const file = path.join(directory, ".claude", "settings.json");
   const original = {
     hooks: { PreToolUse: [{ hooks: [{ type: "mcp_tool", server: "configured-server", tool: "inspect", input: { key: "value" }, future: 42 }] }] },

@@ -7,35 +7,35 @@ const path = require("node:path");
 
 const TARGETS = {
   "darwin:arm64": {
-    packageName: "@srothgan/claude-code-rust-darwin-arm64",
-    exe: "claude-rs",
+    packageName: "@enzoboitte/OmniCli-darwin-arm64",
+    exe: "omnicli",
     display: "darwin:arm64"
   },
   "darwin:x64": {
-    packageName: "@srothgan/claude-code-rust-darwin-x64",
-    exe: "claude-rs",
+    packageName: "@enzoboitte/OmniCli-darwin-x64",
+    exe: "omnicli",
     display: "darwin:x64"
   },
   "linux:x64": {
-    packageName: "@srothgan/claude-code-rust-linux-x64-gnu",
-    exe: "claude-rs",
+    packageName: "@enzoboitte/OmniCli-linux-x64-gnu",
+    exe: "omnicli",
     libc: "glibc",
     display: "linux:x64 glibc"
   },
   "linux:arm64": {
-    packageName: "@srothgan/claude-code-rust-linux-arm64-gnu",
-    exe: "claude-rs",
+    packageName: "@enzoboitte/OmniCli-linux-arm64-gnu",
+    exe: "omnicli",
     libc: "glibc",
     display: "linux:arm64 glibc"
   },
   "win32:x64": {
-    packageName: "@srothgan/claude-code-rust-win32-x64-msvc",
-    exe: "claude-rs.exe",
+    packageName: "@enzoboitte/OmniCli-win32-x64-msvc",
+    exe: "omnicli.exe",
     display: "win32:x64"
   },
   "win32:arm64": {
-    packageName: "@srothgan/claude-code-rust-win32-arm64-msvc",
-    exe: "claude-rs.exe",
+    packageName: "@enzoboitte/OmniCli-win32-arm64-msvc",
+    exe: "omnicli.exe",
     display: "win32:arm64"
   }
 };
@@ -70,9 +70,9 @@ function selectTarget(processLike = process) {
   if (!info) {
     return {
       error:
-        `Unsupported platform/arch for claude-rs: ${key}\n` +
+        `Unsupported platform/arch for omnicli: ${key}\n` +
         `Supported platforms: ${supportedPlatformsText()}\n` +
-        "Use one of the supported npm platforms, or build claude-code-rust from source for this host."
+        "Use one of the supported npm platforms, or build omni-code-cli from source for this host."
     };
   }
 
@@ -81,9 +81,9 @@ function selectTarget(processLike = process) {
     if (libc !== info.libc) {
       return {
         error:
-          `Unsupported Linux libc for claude-rs: linux/${processLike.arch} ${libc}\n` +
+          `Unsupported Linux libc for omnicli: linux/${processLike.arch} ${libc}\n` +
           `linux/${processLike.arch} musl is not supported by the current npm packages.\n` +
-          "Linux npm packages currently require glibc. Build claude-code-rust from source for this host."
+          "Linux npm packages currently require glibc. Build omni-code-cli from source for this host."
       };
     }
   }
@@ -112,7 +112,7 @@ function resolveInstall(options = {}) {
           `Missing platform package ${info.packageName} for ${key}.\n` +
           "This usually means npm optional dependencies were omitted, for example by `npm install --omit=optional`.\n" +
           "Check `npm config get omit`, then reinstall with:\n" +
-          "  npm install -g claude-code-rust"
+          "  npm install -g omni-code-cli"
       };
     }
     throw error;
@@ -124,7 +124,7 @@ function resolveInstall(options = {}) {
       error:
         `Missing binary at ${binaryPath}\n` +
         `The installed ${info.packageName} package is incomplete. Reinstall with:\n` +
-        "  npm install -g claude-code-rust"
+        "  npm install -g omni-code-cli"
     };
   }
 
@@ -133,8 +133,8 @@ function resolveInstall(options = {}) {
     return {
       error:
         `Missing bundled bridge at ${bundledBridgeScript}\n` +
-        "The installed claude-code-rust package is incomplete. Reinstall with:\n" +
-        "  npm install -g claude-code-rust"
+        "The installed omni-code-cli package is incomplete. Reinstall with:\n" +
+        "  npm install -g omni-code-cli"
     };
   }
 
@@ -151,14 +151,14 @@ function main() {
   const child = spawn(resolved.binaryPath, process.argv.slice(2), {
     env: {
       ...process.env,
-      CLAUDE_RS_AGENT_BRIDGE: process.env.CLAUDE_RS_AGENT_BRIDGE || resolved.bundledBridgeScript
+      OMNICLI_AGENT_BRIDGE: process.env.OMNICLI_AGENT_BRIDGE || resolved.bundledBridgeScript
     },
     stdio: "inherit",
     windowsHide: true
   });
 
   child.on("error", (error) => {
-    console.error(`Failed to launch claude-rs: ${error.message}`);
+    console.error(`Failed to launch omnicli: ${error.message}`);
     process.exit(1);
   });
 

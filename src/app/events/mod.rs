@@ -255,6 +255,14 @@ fn dispatch_key_by_view(app: &mut App, key: crossterm::event::KeyEvent) -> Termi
             super::copy::handle_key(app, key);
             TerminalEventOutcome::handled(true)
         }
+        SurfaceMode::Fullscreen(FullscreenView::Providers) => {
+            super::providers_view::handle_key(app, key);
+            TerminalEventOutcome::handled(true)
+        }
+        SurfaceMode::Fullscreen(FullscreenView::Models) => {
+            super::models_view::handle_key(app, key);
+            TerminalEventOutcome::handled(true)
+        }
         SurfaceMode::Fullscreen(FullscreenView::Diff) => {
             super::diff_view::handle_key(app, key);
             TerminalEventOutcome::handled(true)
@@ -315,6 +323,12 @@ fn dispatch_paste_by_view(app: &mut App, text: &str) -> bool {
             false
         }
         SurfaceMode::Fullscreen(FullscreenView::Config) => super::config::handle_paste(app, text),
+        SurfaceMode::Fullscreen(FullscreenView::Providers) => {
+            super::providers_view::handle_paste(app, text)
+        }
+        SurfaceMode::Fullscreen(FullscreenView::Models) => {
+            super::models_view::handle_paste(app, text)
+        }
         SurfaceMode::Fullscreen(FullscreenView::SessionPicker) => {
             super::session_picker::paste_search(app, text)
         }
@@ -457,6 +471,12 @@ fn handle_session_update(
         model::SessionUpdate::ProvidersUpdate(providers) => {
             app.sdk_inventory.providers = providers;
             app.sync_welcome_snapshot();
+            if matches!(
+                app.surface_mode,
+                SurfaceMode::Fullscreen(FullscreenView::Providers | FullscreenView::Models)
+            ) {
+                app.request_active_surface_repaint();
+            }
         }
         model::SessionUpdate::ModeStateUpdate(mode) => {
             let mode_changed =

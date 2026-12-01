@@ -24,9 +24,22 @@ impl App {
             .and_then(|(prefix, _)| {
                 self.sdk_inventory.providers.iter().find(|status| status.name == prefix)
             })
-            .map_or("Claude", |status| status.label.as_str());
-        let name = model.display_name_long.trim();
-        let name = if name.is_empty() { model.resolved_id.as_str() } else { name };
+            .map_or_else(
+                || "Claude".to_owned(),
+                |status| match status.account.as_deref().filter(|a| !a.is_empty()) {
+                    Some(account) => format!("{} ({account})", status.label),
+                    None => format!("{} ({})", status.label, status.name),
+                },
+            );
+        let listed = self
+            .sdk_inventory
+            .available_models
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .map(|candidate| candidate.display_name.trim())
+            .filter(|name| !name.is_empty());
+        let short = model.display_name_short.trim();
+        let name = listed.unwrap_or(if short.is_empty() { id } else { short });
         format!("{name} · {provider}")
     }
 
@@ -111,6 +124,10 @@ impl App {
         if changed {
             self.recompute_message_retained_bytes(0);
             self.invalidate_layout(InvalidationLevel::MessagesFrom(0));
+            // The header is already in the terminal scrollback: replay it to show the change.
+            self.request_chat_purge_replay_rebuild(
+                crate::app::lifecycle::ChatPurgeReplayOptions::terminal_history_out_of_sync(),
+            );
         }
     }
 }
