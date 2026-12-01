@@ -100,18 +100,10 @@ Without `--provider`, a Claude session also reaches every connected AI provider.
 
 | Command | Effect |
 | --- | --- |
-| `/providers` | List providers and accounts with their state, model count and which one is active. |
+| `/providers` + Enter | Show providers and accounts with their state and model count, and open a menu: **Add an account** (pick the type, then type the name, URL or GitHub login, and the hidden key), select an account to change its key, URL or login or to remove it, or reconnect every provider. Keys and tokens go to the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service). |
 | `/model` + Enter | Open the interactive picker listing the models of every provider (Claude, Copilot accounts, OpenAI, Ollama, llama.cpp, LibreChat); pick one with the arrows and Enter. The conversation continues with the new model, and the choice is restored at the next start. |
-| `/provider add <name> <kind> [url\|github-login]` | Save a provider. Kinds: `copilot`, `openai`, `ollama`, `llama-cpp`, `librechat`. A URL is required for LibreChat, optional for the others; for `copilot` the argument is a GitHub login. |
-| `/provider key <name>` | Enter the API key or GitHub token; the input is hidden and the secret goes to the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service). |
-| `/provider remove <name>` | Forget a provider and its key. |
-| `/provider refresh` | Reconnect providers and reload their models. |
 
-```text
-/provider add michelin librechat https://chat.michelin.com/api/agents/v1
-/provider add work copilot my-work-login
-/model
-```
+Typing `/` at any step of the `/providers` menu cancels it. The mouse wheel scrolls the conversation inside the app; the prompt stays in place.
 
 Saved providers (without secrets) live in `providers.json` next to the app settings. The GitHub account logged in with `copilot login`, `OPENAI_API_KEY` and a local Ollama server are detected automatically. A provider in error stays listed in `/providers` with its message. Switching models is refused while a provider turn is running.
 
