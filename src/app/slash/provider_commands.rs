@@ -474,7 +474,9 @@ mod tests {
         let (mut app, mut rx) = app_with_connection();
         app.global_settings_path = Some(settings.clone());
         app.sdk_inventory.available_models = models.clone();
-        submit(&mut app, "/model copilot/gpt-x");
+        remember_model(&app, "unknown");
+        assert_eq!(providers::last_model(store(&app).as_deref()), None);
+        remember_model(&app, "copilot/gpt-x");
         assert_eq!(providers::last_model(store(&app).as_deref()).as_deref(), Some("copilot/gpt-x"));
         while rx.try_recv().is_ok() {}
 
