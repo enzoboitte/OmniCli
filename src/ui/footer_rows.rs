@@ -324,6 +324,7 @@ fn mode_color(mode_id: &str) -> Color {
         "default" => theme::DIM,
         "auto" | "acceptEdits" => Color::Yellow,
         "plan" => Color::Blue,
+        "autoReview" => Color::Cyan,
         "bypassPermissions" | "dontAsk" => Color::Red,
         _ => Color::Magenta,
     }

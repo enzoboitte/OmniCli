@@ -12,6 +12,9 @@ import {
   type ProviderPermissionDecision,
 } from "./provider_catalog.js";
 import { handleProviderCommand, resetProviderSessionsForTests } from "./provider_session.js";
+import { claudeModeState } from "./permission_policy.js";
+
+let reviewReply = "";
 
 interface FakeSession {
   options: OpenSessionOptions;
@@ -56,6 +59,7 @@ function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] }
           return () => {};
         },
         send: async ({ prompt }) => fake.sent.push(prompt),
+        sendAndWait: async () => ({ data: { content: reviewReply } }),
         abort: async () => {
           fake.aborted += 1;
         },
@@ -201,6 +205,50 @@ test("bypassPermissions approves without asking", async (t) => {
   events.length = 0;
   assert.deepEqual(await session.permission({ kind: "shell", toolCallId: "call-1" }), { kind: "approve-once" });
   assert.equal(events.length, 0);
+});
+
+test("Auto approves alone and Auto + Review follows the reviewer model", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  const connected = events.find((event) => event.event === "connected") as { mode?: { available_modes: { id: string }[] } };
+  assert.deepEqual(connected.mode?.available_modes.map((mode) => mode.id), ["default", "auto", "autoReview"]);
+  await handleProviderCommand({ command: "set_mode", session_id: sessionId, mode: "auto" });
+  const update = [...events].reverse().find((event) => (event.update as { type?: string } | undefined)?.type === "mode_state_update");
+  assert.equal((update?.update as { mode: { current_mode_id: string } }).mode.current_mode_id, "auto");
+  events.length = 0;
+  assert.deepEqual(await session.permission({ kind: "shell", toolCallId: "c1", fullCommandText: "npm test" }), { kind: "approve-once" });
+  assert.equal(events.filter((event) => event.event === "permission_request").length, 0);
+
+  await handleProviderCommand({ command: "set_mode", session_id: sessionId, mode: "autoReview" });
+  reviewReply = '{"decision": "deny", "reason": "deletes the repository"}';
+  const denied = await session.permission({ kind: "shell", toolCallId: "c2", fullCommandText: "rm -rf ." });
+  assert.equal(denied.kind, "reject");
+  assert.match((denied as { feedback: string }).feedback, /deletes the repository/);
+  reviewReply = 'Sure. {"decision": "approve", "reason": "runs the tests"}';
+  assert.deepEqual(await session.permission({ kind: "shell", toolCallId: "c3", fullCommandText: "npm test" }), { kind: "approve-once" });
+  reviewReply = "no idea";
+  const asked = session.permission({ kind: "shell", toolCallId: "c4", fullCommandText: "npm test" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(events.some((event) => event.event === "permission_request"), "an unclear review asks the user");
+  await handleProviderCommand({ command: "permission_response", session_id: sessionId, tool_call_id: "c4", outcome: { outcome: "selected", option_id: "allow_once" } });
+  assert.deepEqual(await asked, { kind: "approve-once" });
+});
+
+test("Claude modes gain Auto + Review after Auto", () => {
+  const claude = {
+    current_mode_id: "default",
+    current_mode_name: "Default",
+    available_modes: [
+      { id: "default", name: "Default" },
+      { id: "auto", name: "Auto" },
+      { id: "plan", name: "Plan" },
+    ],
+  };
+  const state = claudeModeState(claude, "autoReview");
+  assert.deepEqual(state.available_modes.map((mode) => mode.id), ["default", "auto", "autoReview", "plan"]);
+  const restricted = claudeModeState({ ...claude, available_modes: claude.available_modes.filter((mode) => mode.id !== "auto") }, "default");
+  assert.deepEqual(restricted.available_modes.map((mode) => mode.id), ["default", "autoReview", "plan"]);
+  assert.equal(state.current_mode_id, "autoReview");
+  assert.equal(claudeModeState({ ...claude, current_mode_id: "plan" }, "autoReview").current_mode_id, "plan");
 });
 
 test("a provider without its key reports connection_failed", async (t) => {

@@ -303,6 +303,13 @@ fn dispatch_mouse_by_view(app: &mut App, mouse: crossterm::event::MouseEvent) {
                 {
                     app.chat_render.viewport.resume();
                 }
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    if app.composer_access().can_edit()
+                        && app.input.mouse_press(mouse.column, mouse.row) => {}
+                crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+                    if app.input.mouse_drag(mouse.column, mouse.row) => {}
+                crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                    if app.input.mouse_release() => {}
                 _ => return,
             }
             app.request_chat_repaint();
@@ -433,9 +440,14 @@ fn handle_session_update(
         model::SessionUpdate::AgentActivityUpdate(phase) => {
             if matches!(app.status, AppStatus::Thinking | AppStatus::Running) {
                 app.status = match phase {
-                    model::AgentActivityPhase::Working => AppStatus::Running,
+                    model::AgentActivityPhase::Working | model::AgentActivityPhase::ToolInput => {
+                        AppStatus::Running
+                    }
                     model::AgentActivityPhase::Thinking => AppStatus::Thinking,
                 };
+                if let Some(activity) = app.turn.activity.as_mut() {
+                    activity.writing_tool_call = phase == model::AgentActivityPhase::ToolInput;
+                }
             }
         }
         model::SessionUpdate::AvailableCommandsUpdate(cmds) => {

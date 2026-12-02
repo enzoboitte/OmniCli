@@ -57,6 +57,10 @@ pub(crate) fn configure_input_textarea(app: &mut App) {
         textarea.set_cursor_line_style(Style::default());
         textarea.set_cursor_render_mode(CursorRenderMode::Hidden);
         textarea.set_cursor_style(Style::default().add_modifier(Modifier::REVERSED));
+        // Explicit colors: palette blues can blend into a terminal theme's background.
+        textarea.set_selection_style(
+            Style::default().fg(Color::Rgb(255, 255, 255)).bg(Color::Rgb(38, 79, 120)),
+        );
     }
 
     if needs_highlight_update || app.mention.is_some() {

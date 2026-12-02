@@ -368,6 +368,10 @@ fn clear_input_or_quit(app: &mut App) -> bool {
             return true;
         }
     }
+    // In text-selection mode Ctrl+C belongs to the terminal's copy; never quit or wipe the draft.
+    if app.mouse_text_selection {
+        return true;
+    }
     if !has_local_draft(app) {
         app.request_shutdown();
         return true;
@@ -733,9 +737,16 @@ fn is_session_control_action(action: Option<KeyAction>) -> bool {
     )
 }
 
+/// The permission mode may also change while a turn runs: it governs the
+/// turn's next tool calls.
+fn mode_controls_ready(app: &App) -> bool {
+    matches!(app.status, AppStatus::Ready | AppStatus::Thinking | AppStatus::Running)
+        && app.focus_owner() == FocusOwner::Input
+}
+
 /// Moves through the available modes in their advertised order, wrapping at both ends.
 fn step_mode(app: &mut App, step: Step) -> bool {
-    if !session_controls_ready(app) {
+    if !mode_controls_ready(app) {
         return false;
     }
     let Some(mode) = &app.session_runtime.mode else {

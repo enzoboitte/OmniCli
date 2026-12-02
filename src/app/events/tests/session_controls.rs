@@ -59,6 +59,12 @@ fn press_every_session_shortcut(app: &mut App) {
     }
 }
 
+fn press_effort_shortcuts(app: &mut App) {
+    for code in [KeyCode::Up, KeyCode::Down] {
+        shift(app, code);
+    }
+}
+
 fn mode_request(mode: &str) -> BridgeCommand {
     BridgeCommand::SetMode { session_id: "test-session".to_owned(), mode: mode.to_owned() }
 }
@@ -378,7 +384,7 @@ async fn session_shortcuts_do_nothing_in_a_fullscreen_view() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn session_shortcuts_do_nothing_during_a_turn() {
+async fn effort_shortcuts_wait_but_mode_shortcuts_act_during_a_turn() {
     let (mut app, mut commands) = session_app();
     app.input.set_text("start control turn");
     app.input.image_payloads.clear();
@@ -398,9 +404,13 @@ async fn session_shortcuts_do_nothing_during_a_turn() {
         )),
     );
     assert_eq!(app.status, AppStatus::Thinking);
-    dispatch(&mut app, press_every_session_shortcut).await;
+    dispatch(&mut app, press_effort_shortcuts).await;
     assert_no_controls(&mut commands);
     assert_composer_intact(&app);
+    dispatch(&mut app, |app| shift(app, KeyCode::BackTab)).await;
+    assert_eq!(received(&mut commands).await, mode_request("acceptEdits"));
+    assert_eq!(current_mode(&app), "acceptEdits");
+    assert_eq!(app.status, AppStatus::Thinking);
     handle_client_event(
         &mut app,
         session_update(model::SessionUpdate::AgentMessageChunk(model::ContentChunk::new(
@@ -416,10 +426,13 @@ async fn session_shortcuts_do_nothing_during_a_turn() {
     assert_eq!(app.status, AppStatus::Running);
     let owner = app.active_turn_assistant_idx().unwrap();
     let id = app.transcript.messages[owner].id;
-    dispatch(&mut app, press_every_session_shortcut).await;
+    dispatch(&mut app, press_effort_shortcuts).await;
     assert_no_controls(&mut commands);
     assert_composer_intact(&app);
-    assert_eq!(current_mode(&app), "default");
+    dispatch(&mut app, |app| shift(app, KeyCode::Right)).await;
+    assert_eq!(received(&mut commands).await, mode_request("plan"));
+    assert_eq!(current_mode(&app), "plan");
+    assert_eq!(app.status, AppStatus::Running);
     assert_eq!(app.session_effort(), Some(EffortLevel::High));
     handle_client_event(
         &mut app,
@@ -436,8 +449,9 @@ async fn session_shortcuts_do_nothing_during_a_turn() {
     assert_eq!(app.status, AppStatus::Ready);
     assert_no_controls(&mut commands);
     dispatch(&mut app, |app| shift(app, KeyCode::Right)).await;
-    assert_eq!(received(&mut commands).await, mode_request("acceptEdits"));
-    ack_mode(&mut app, "acceptEdits");
+    assert_eq!(received(&mut commands).await, mode_request("default"));
+    assert_eq!(app.status, AppStatus::CommandPending);
+    ack_mode(&mut app, "default");
     assert_composer_intact(&app);
 }
 

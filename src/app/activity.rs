@@ -55,6 +55,7 @@ pub(crate) struct TurnActivity {
     verb: &'static str,
     tips: [u8; HOST_TIPS.len()],
     next_tip_at: Instant,
+    pub(crate) writing_tool_call: bool,
 }
 
 impl TurnActivity {
@@ -64,7 +65,13 @@ impl TurnActivity {
             *tip = index;
         }
         fastrand::shuffle(&mut tips);
-        Self { started_at: now, verb: random_spinner_verb(), tips, next_tip_at: now + TIP_INTERVAL }
+        Self {
+            started_at: now,
+            verb: random_spinner_verb(),
+            tips,
+            next_tip_at: now + TIP_INTERVAL,
+            writing_tool_call: false,
+        }
     }
 
     fn tip_slot(&self, now: Instant) -> u64 {
@@ -168,7 +175,15 @@ impl App {
         if self.status == AppStatus::Thinking {
             return Some("thinking".to_owned());
         }
-        let message = self.transcript.messages.get(self.active_turn_assistant_idx()?)?;
+        if self.turn.activity.as_ref().is_some_and(|activity| activity.writing_tool_call) {
+            return Some("writing a tool call".to_owned());
+        }
+        // Before any output arrives the model is still reasoning about the request.
+        let Some(message) =
+            self.active_turn_assistant_idx().and_then(|idx| self.transcript.messages.get(idx))
+        else {
+            return Some("thinking".to_owned());
+        };
         let running = message.blocks.iter().rev().find_map(|block| match block {
             MessageBlock::ToolCall(tool)
                 if matches!(tool.status, ToolCallStatus::Pending | ToolCallStatus::InProgress) =>
@@ -180,8 +195,16 @@ impl App {
         if let Some(tool) = running {
             let detail = match (tool.kind, tool.status) {
                 (ToolKind::Execute, ToolCallStatus::InProgress) => {
-                    let command = tool.terminal_command.as_deref().unwrap_or(&tool.title);
-                    format!("running a command: {}", first_line(command, 60))
+                    let command = tool
+                        .terminal_command
+                        .clone()
+                        .or_else(|| {
+                            tool.raw_input.as_ref().and_then(|input| {
+                                input.get("command").and_then(|c| c.as_str()).map(str::to_owned)
+                            })
+                        })
+                        .unwrap_or_else(|| tool.title.clone());
+                    format!("running a command: {}", first_line(&command, 60))
                 }
                 (_, ToolCallStatus::Pending) => {
                     format!("writing a tool call: {}", first_line(&tool.title, 60))
@@ -190,9 +213,9 @@ impl App {
             };
             return Some(detail);
         }
-        match message.blocks.last()? {
-            MessageBlock::Text(_) => Some("writing a response".to_owned()),
-            _ => None,
+        match message.blocks.last() {
+            Some(MessageBlock::Text(_)) => Some("writing a response".to_owned()),
+            _ => Some("thinking".to_owned()),
         }
     }
 

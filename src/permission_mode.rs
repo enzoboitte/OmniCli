@@ -6,6 +6,7 @@ pub enum DefaultPermissionMode {
     #[default]
     Default,
     Auto,
+    AutoReview,
     AcceptEdits,
     Plan,
     DontAsk,
@@ -18,6 +19,7 @@ impl DefaultPermissionMode {
         match self {
             Self::Default => "default",
             Self::Auto => "auto",
+            Self::AutoReview => "autoReview",
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
             Self::DontAsk => "dontAsk",

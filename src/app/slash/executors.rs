@@ -488,7 +488,19 @@ pub(crate) fn request_mode_change(app: &mut App, requested_mode: &str) -> bool {
         return true;
     };
 
-    set_command_pending(app, None, Some(crate::app::PendingCommandAck::CurrentMode));
+    if matches!(app.status, AppStatus::Thinking | AppStatus::Running) {
+        // A running turn keeps its status; show the new mode right away so
+        // repeated presses step from it, and let the bridge update confirm it.
+        if let Some(mode) = app.session_runtime.mode.as_mut()
+            && let Some(info) = mode.available_modes.iter().find(|info| info.id == requested_mode)
+        {
+            mode.current_mode_id = info.id.clone();
+            mode.current_mode_name = info.name.clone();
+            app.invalidate_layout(crate::app::InvalidationLevel::Global);
+        }
+    } else {
+        set_command_pending(app, None, Some(crate::app::PendingCommandAck::CurrentMode));
+    }
 
     let tx = app.event_tx.clone();
     let requested_mode_owned = requested_mode.to_owned();

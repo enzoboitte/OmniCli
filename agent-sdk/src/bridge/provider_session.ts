@@ -8,6 +8,7 @@ import type {
   CurrentModel,
   EffortLevel,
   McpServerStatus,
+  ModeState,
   PermissionOutcome,
   ProviderConfig,
   QuestionOutcome,
@@ -59,6 +60,17 @@ import {
   type StoredTurn,
 } from "./provider_history.js";
 import { closeAllSessions } from "./session_lifecycle.js";
+import { handleInteractionCommand } from "./command_interactions.js";
+import {
+  claudeModeState,
+  isClaudeBridgeMode,
+  isReadOnlyAction,
+  parseReview,
+  policyForMode,
+  providerModeState,
+  reviewPrompt,
+  type ReviewVerdict,
+} from "./permission_policy.js";
 import { asRecordOrNull } from "./shared.js";
 
 interface ProviderRuntimeEvent {
@@ -105,7 +117,10 @@ interface LogicalSession {
   group?: ProviderGroup;
   /** Catalog id of the provider model in use. */
   providerModel?: string;
-  autoApprove: boolean;
+  /** Permission mode the app shows; Auto and Auto + Review are settled here. */
+  modeId: string;
+  /** Permission requests that go to the user even though the mode would settle them. */
+  userPermissions: Set<string>;
   queue: QueuedPrompt[];
   activeMessageUuid?: string;
   turnError?: string;
@@ -122,7 +137,7 @@ interface LogicalSession {
   assistantText: string;
   artifacts: ArtifactFilter;
   /** Reasoning was reported; the next output switches the activity back to working. */
-  thinking: boolean;
+  phase: "working" | "thinking" | "tool_input";
   /** The reply of the running turn, saved once it ends. */
   replyParts: { role: "assistant" | "event"; text: string; update?: SessionUpdate }[];
   turnOrigin?: string;
@@ -141,7 +156,7 @@ const CONTEXT_CHAR_LIMIT = 30_000;
 const ENTRY_CHAR_LIMIT = 6_000;
 
 const logicalSessions = new Map<string, LogicalSession>();
-let pendingClaudeLaunch: { autoApprove: boolean } | undefined;
+let pendingClaudeLaunch: { modeId: string } | undefined;
 let wired = false;
 
 function wire(): void {
@@ -189,7 +204,10 @@ export async function handleProviderCommand(
       if (command.command === "create_session" || command.command === "new_session") takePendingRestore();
       if (!provider) {
         await closeAllLogicalSessions();
-        pendingClaudeLaunch = { autoApprove: command.launch_settings.permission_mode === "bypassPermissions" };
+        const requestedMode = command.launch_settings.permission_mode;
+        pendingClaudeLaunch = { modeId: requestedMode ?? "default" };
+        // Claude runs Auto + Review in its default mode.
+        if (isClaudeBridgeMode(requestedMode)) command.launch_settings.permission_mode = "default";
         return false;
       }
       if (command.command === "resume_session" && hasStoredTurns(command.session_id)) {
@@ -230,14 +248,15 @@ export async function handleProviderCommand(
 
 // --- Sessions -------------------------------------------------------------------------------
 
-function newLogicalSession(sessionId: string, cwd: string, claude: boolean, autoApprove: boolean): LogicalSession {
+function newLogicalSession(sessionId: string, cwd: string, claude: boolean, modeId: string): LogicalSession {
   return {
     sessionId,
     cwd,
     claude,
     claudeModels: [],
     backend: claude ? "claude" : "provider",
-    autoApprove,
+    modeId,
+    userPermissions: new Set(),
     queue: [],
     streamedMessages: new Set(),
     responseStarted: false,
@@ -249,7 +268,7 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, auto
     seen: new Map(),
     assistantText: "",
     artifacts: new ArtifactFilter(),
-    thinking: false,
+    phase: "working",
     replyParts: [],
     closing: false,
   };
@@ -273,7 +292,9 @@ async function startProviderSession(
     return;
   }
 
-  const session = newLogicalSession(restore?.sessionId ?? randomUUID(), cwd, false, launchSettings.permission_mode === "bypassPermissions");
+  const requestedMode = launchSettings.permission_mode === "bypassPermissions" ? "auto" : launchSettings.permission_mode;
+  const modeId = providerModeState(requestedMode ?? "default").current_mode_id;
+  const session = newLogicalSession(restore?.sessionId ?? randomUUID(), cwd, false, modeId);
   const historyUpdates = restore ? restore.turns.map(storedTurnUpdate) : [];
   if (restore) seedTranscript(session, historyUpdates, restore.turns);
   try {
@@ -302,7 +323,7 @@ async function startProviderSession(
       cwd,
       current_model: currentModelFor(model),
       available_models: availableModels(session),
-      mode: null,
+      mode: providerModeState(session.modeId),
       fast_mode_state: "off",
       ...(historyUpdates.length > 0 ? { history_updates: historyUpdates } : {}),
     },
@@ -429,8 +450,7 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   const key = groupKey(copilot, byok);
   const handle = await providerBackend().openSession({
     ...sessionOptions(session, model, copilot, byok),
-    onPermission: (request) =>
-      session.autoApprove ? Promise.resolve({ kind: "approve-once" }) : requestPermission(session, request),
+    onPermission: (request) => settleProviderPermission(session, request),
     onUserInput: (request) => askUser(session, request),
   });
   await closeGroup(session);
@@ -499,7 +519,9 @@ async function handleSharedCommand(
       return true;
     }
     case "set_mode":
-      session.autoApprove = command.mode === "bypassPermissions";
+      session.modeId = command.mode;
+      // Claude runs Auto + Review in its default mode; its update reports it back.
+      if (isClaudeBridgeMode(command.mode)) command.mode = "default";
       return false;
     case "prompt":
       if (session.backend === "provider") return enqueuePrompt(session, command, requestId);
@@ -598,6 +620,16 @@ async function handleProviderOnlyCommand(
     case "permission_response":
       resolvePermission(session, command.tool_call_id, command.outcome);
       return;
+    case "set_mode": {
+      const mode = providerModeState(command.mode);
+      if (mode.current_mode_id !== command.mode) {
+        slashError(sessionId, `unsupported mode for ${label}: ${command.mode}`, requestId);
+        return;
+      }
+      session.modeId = mode.current_mode_id;
+      emitSessionUpdate(sessionId, { type: "mode_state_update", mode }, requestId);
+      return;
+    }
     case "get_status_snapshot":
       writeEvent({ event: "status_snapshot", session_id: sessionId, account: accountFor(currentEntry(session)) }, requestId);
       return;
@@ -783,7 +815,7 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
     }
     let session = logicalSessions.get(event.session_id);
     if (!session) {
-      session = newLogicalSession(event.session_id, event.cwd, true, pendingClaudeLaunch?.autoApprove ?? false);
+      session = newLogicalSession(event.session_id, event.cwd, true, pendingClaudeLaunch?.modeId ?? "default");
       logicalSessions.set(event.session_id, session);
       const restore = takePendingRestore();
       if (restore) {
@@ -794,7 +826,7 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
     session.claudeModels = event.available_models;
     const registered = session;
     queueMicrotask(() => emitProviders(registered));
-    return { ...event, available_models: availableModels(session) };
+    return { ...event, available_models: availableModels(session), mode: event.mode ? syncClaudeMode(session, event.mode) : event.mode };
   }
   if (!("session_id" in event)) return event;
   const session = logicalSessions.get(event.session_id);
@@ -804,6 +836,8 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
     recordReplyPart(session, update);
     if (update.type === "agent_message_chunk" && update.content.type === "text") {
       session.assistantText += update.content.text;
+    } else if (update.type === "mode_state_update" && session.claude) {
+      return { ...event, update: { type: "mode_state_update", mode: syncClaudeMode(session, update.mode) } };
     } else if (
       update.type === "current_model_update" &&
       session.claude &&
@@ -813,6 +847,11 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
       // Claude reports its own model while a provider model is in use: keep showing the latter.
       return { event: "session_update", session_id: event.session_id, update: { type: "current_model_update", current_model: currentModelFor(catalogModel(session.providerModel ?? "")) } };
     }
+  } else if (event.event === "permission_request") {
+    const toolCallId = event.request.tool_call.tool_call_id;
+    if (session.userPermissions.delete(toolCallId) || policyForMode(session.modeId) === "ask") return event;
+    void settleClaudePermission(session, event);
+    return undefined;
   } else if (event.event === "turn_complete" || event.event === "turn_error") {
     commitAssistantTurn(session);
   } else if (event.event === "usage_snapshot" && session.pendingUsage) {
@@ -1027,7 +1066,7 @@ function finishTurn(session: LogicalSession, aborted: boolean): void {
   if (!session.activeMessageUuid) return;
   flushText(session);
   session.activeMessageUuid = undefined;
-  session.thinking = false;
+  session.phase = "working";
   if (session.closing) return;
   const queued = session.queue.length;
   if (session.turnError && !aborted) {
@@ -1046,10 +1085,10 @@ function startResponse(session: LogicalSession): void {
   emitSessionUpdate(session.sessionId, { type: "agent_response_started" });
 }
 
-function setThinking(session: LogicalSession, thinking: boolean): void {
-  if (session.thinking === thinking) return;
-  session.thinking = thinking;
-  emitSessionUpdate(session.sessionId, { type: "agent_activity_update", phase: thinking ? "thinking" : "working" });
+function setPhase(session: LogicalSession, phase: "working" | "thinking" | "tool_input"): void {
+  if (session.phase === phase) return;
+  session.phase = phase;
+  emitSessionUpdate(session.sessionId, { type: "agent_activity_update", phase });
 }
 
 function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent): void {
@@ -1057,7 +1096,7 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
   const data = asRecordOrNull(event.data) ?? {};
   const id = session.sessionId;
   if (event.type === "assistant.message_delta" || event.type === "assistant.message" || event.type === "tool.execution_start") {
-    setThinking(session, false);
+    setPhase(session, "working");
   }
   switch (event.type) {
     case "assistant.message_delta": {
@@ -1071,7 +1110,13 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
     }
     case "assistant.reasoning_delta":
       startResponse(session);
-      setThinking(session, true);
+      setPhase(session, "thinking");
+      return;
+    case "assistant.tool_call_delta":
+      if ((event as { agentId?: string }).agentId === undefined && !isAskUserTool(stringField(data, "toolName") ?? "")) {
+        startResponse(session);
+        setPhase(session, "tool_input");
+      }
       return;
     case "assistant.message": {
       const messageId = stringField(data, "messageId");
@@ -1320,6 +1365,7 @@ function requestPermission(
   const toolCall = permissionToolCall(toolCallId, request);
   return new Promise((resolve) => {
     session.pendingPermissions.set(toolCallId, resolve);
+    session.userPermissions.add(toolCallId);
     writeEvent({
       event: "permission_request",
       session_id: session.sessionId,
@@ -1332,6 +1378,106 @@ function requestPermission(
       },
     });
   });
+}
+
+/** A provider permission request, settled by the session's mode or by the user. */
+async function settleProviderPermission(
+  session: LogicalSession,
+  request: Record<string, unknown>,
+): Promise<ProviderPermissionDecision> {
+  const policy = policyForMode(session.modeId);
+  if (policy === "approve") return { kind: "approve-once" };
+  if (policy === "review") {
+    const toolCallId = stringField(request, "toolCallId") ?? `permission-${randomUUID()}`;
+    const verdict = await reviewAction(session, permissionToolCall(toolCallId, request));
+    if (verdict?.approve) return { kind: "approve-once" };
+    if (verdict) return { kind: "reject", feedback: `An AI reviewer denied this action: ${verdict.reason || "no reason given"}` };
+  }
+  return requestPermission(session, request);
+}
+
+/** A Claude permission request the session's mode settles, falling back to the user. */
+async function settleClaudePermission(
+  session: LogicalSession,
+  event: Extract<BridgeEvent, { event: "permission_request" }>,
+): Promise<void> {
+  const { request } = event;
+  const toolCallId = request.tool_call.tool_call_id;
+  const option = (kind: string) =>
+    request.options.find((entry) => entry.kind === `${kind}_once`) ?? request.options.find((entry) => entry.kind.startsWith(kind));
+  const allow = option("allow");
+  const reject = option("reject");
+  const forward = () => {
+    session.userPermissions.add(toolCallId);
+    writeEvent(event);
+  };
+  // Claude registers the request before announcing it; answer after that.
+  await Promise.resolve();
+  if (!allow) {
+    forward();
+    return;
+  }
+  const verdict: ReviewVerdict | undefined =
+    policyForMode(session.modeId) === "review" ? await reviewAction(session, request.tool_call) : { approve: true, reason: "" };
+  const chosen = verdict && (verdict.approve ? allow : reject);
+  if (!chosen) {
+    forward();
+    return;
+  }
+  handleInteractionCommand({
+    command: "permission_response",
+    session_id: session.sessionId,
+    tool_call_id: toolCallId,
+    outcome: { outcome: "selected", option_id: chosen.option_id },
+  });
+}
+
+/** Asks a model whether the action fits the conversation; undefined leaves the decision to the user. */
+async function reviewAction(session: LogicalSession, toolCall: ToolCall): Promise<ReviewVerdict | undefined> {
+  if (isReadOnlyAction(toolCall)) return { approve: true, reason: "" };
+  const notice = (message: string) =>
+    emitSessionUpdate(session.sessionId, { type: "system_notice_update", severity: "warning", message });
+  const model = catalogModel(session.providerModel ?? "") ?? catalogModels()[0];
+  if (!model) {
+    notice(`Auto + Review: no provider model is connected to review "${toolCall.title}"; asking you instead.`);
+    return undefined;
+  }
+  let handle: ProviderSessionHandle | undefined;
+  try {
+    handle = await providerBackend().openSession({
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      mcpServers: {},
+      skillDirectories: [],
+      onPermission: () => Promise.resolve({ kind: "reject", feedback: "The reviewer cannot use tools." }),
+    });
+    if (!handle.sendAndWait) throw new Error("this provider runtime cannot review actions");
+    const prompt = reviewPrompt({ cwd: session.cwd, history: session.transcript, pendingReply: session.assistantText }, toolCall);
+    const reply = await handle.sendAndWait({ prompt }, 120_000);
+    const verdict = parseReview(reply?.data?.content ?? "");
+    if (!verdict) throw new Error("the reviewer gave no decision");
+    bridgeLogger.info({
+      target: LOG_TARGETS.BRIDGE_PERMISSION,
+      eventName: "permission_reviewed",
+      message: "AI reviewer settled a permission request",
+      outcome: "success",
+      sessionId: session.sessionId,
+      toolCallId: toolCall.tool_call_id,
+      fields: { approved: verdict.approve, reviewer_model: model.id },
+    });
+    if (!verdict.approve) notice(`Reviewer denied "${toolCall.title}": ${verdict.reason || "no reason given"}`);
+    return verdict;
+  } catch (error) {
+    notice(`Auto + Review could not review "${toolCall.title}" (${errorMessage(error)}); asking you instead.`);
+    return undefined;
+  } finally {
+    if (handle) await ignoreErrors(() => (handle as ProviderSessionHandle).disconnect());
+  }
+}
+
+/** Keeps the bridge's mode across Claude mode reports and adds its modes to Claude's. */
+function syncClaudeMode(session: LogicalSession, state: ModeState): ModeState {
+  if (state.current_mode_id !== "default" || !isClaudeBridgeMode(session.modeId)) session.modeId = state.current_mode_id;
+  return claudeModeState(state, session.modeId);
 }
 
 // --- Questions ------------------------------------------------------------------------------

@@ -31,6 +31,8 @@ pub struct InputState {
     /// Tracks which `content_version` highlights were last applied for.
     /// Initialized to `u64::MAX` so the first render always applies highlights.
     pub highlight_version: u64,
+    /// A left-button drag that started in the editor is extending its selection.
+    mouse_selecting: bool,
     editor: TextArea<'static>,
 }
 
@@ -72,6 +74,7 @@ impl InputState {
             image_payloads: Vec::new(),
             cached_measure: None,
             highlight_version: u64::MAX,
+            mouse_selecting: false,
             editor,
         }
     }
@@ -406,6 +409,50 @@ impl InputState {
         out.extend(lines[start_row + 1..end_row].iter().cloned());
         out.push(slice(&lines[end_row], 0, Some(end_col)));
         Some(out.join("\n"))
+    }
+
+    /// Starts a mouse selection at a terminal position inside the editor.
+    pub fn mouse_press(&mut self, x: u16, y: u16) -> bool {
+        let Some((row, col)) = self.editor.cursor_at_position(ratatui::layout::Position { x, y })
+        else {
+            self.mouse_selecting = false;
+            return false;
+        };
+        self.set_cursor(row, col);
+        self.editor.start_selection();
+        self.mouse_selecting = true;
+        self.bump_cursor_version();
+        true
+    }
+
+    /// Extends the mouse selection to a terminal position, clamped to the editor.
+    pub fn mouse_drag(&mut self, x: u16, y: u16) -> bool {
+        if !self.mouse_selecting {
+            return false;
+        }
+        let Some((row, col)) =
+            self.editor.cursor_at_clamped_position(ratatui::layout::Position { x, y })
+        else {
+            return false;
+        };
+        self.editor.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
+        self.bump_cursor_version();
+        true
+    }
+
+    /// Ends the mouse selection; a click without a drag leaves only the cursor.
+    pub fn mouse_release(&mut self) -> bool {
+        if !std::mem::take(&mut self.mouse_selecting) {
+            return false;
+        }
+        if self.editor.selection_range().is_some_and(|(start, end)| start == end) {
+            self.editor.cancel_selection();
+            self.bump_cursor_version();
+        }
+        true
     }
 
     pub fn clear_selection(&mut self) {
@@ -763,6 +810,31 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tui_textarea::AtomicRange;
+
+    #[test]
+    fn mouse_drag_selects_text_and_a_plain_click_only_moves_the_cursor() {
+        use ratatui::widgets::Widget as _;
+        let mut input = InputState::new();
+        input.set_text("hello world");
+        let area = ratatui::layout::Rect::new(3, 10, 20, 1);
+        input.editor().render(area, &mut ratatui::buffer::Buffer::empty(area));
+
+        assert!(!input.mouse_press(0, 10));
+        assert!(input.mouse_press(3, 10));
+        assert!(input.mouse_drag(7, 10));
+        assert!(input.mouse_release());
+        assert_eq!(input.selected_text().as_deref(), Some("hell"));
+
+        assert!(input.mouse_press(5, 10));
+        assert!(input.mouse_drag(99, 10));
+        assert!(input.mouse_release());
+        assert_eq!(input.selected_text().as_deref(), Some("llo world"));
+
+        assert!(input.mouse_press(4, 10));
+        assert!(input.mouse_release());
+        assert_eq!(input.selected_text(), None);
+        assert_eq!(input.cursor(), (0, 1));
+    }
 
     // char_to_byte_index
 

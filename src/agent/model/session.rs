@@ -263,6 +263,8 @@ pub struct ExternalMessageUpdate {
 pub enum AgentActivityPhase {
     Working,
     Thinking,
+    /// The model is streaming a tool call's input.
+    ToolInput,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

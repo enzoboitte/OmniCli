@@ -282,7 +282,25 @@ impl<'a> TextArea<'a> {
     /// assert_eq!(textarea.cursor_at_position(Position::new(9, 5)), None);
     /// ```
     pub fn cursor_at_position(&self, position: Position) -> Option<(usize, usize)> {
+        self.cursor_at_position_in_area(position, false)
+    }
+
+    /// Like [`TextArea::cursor_at_position`], but positions outside the last render area
+    /// clamp to its nearest edge instead of returning `None`, as a mouse drag needs.
+    pub fn cursor_at_clamped_position(&self, position: Position) -> Option<(usize, usize)> {
+        self.cursor_at_position_in_area(position, true)
+    }
+
+    fn cursor_at_position_in_area(&self, position: Position, clamp: bool) -> Option<(usize, usize)> {
         let area = self.area.get();
+        let position = if clamp && !area.is_empty() {
+            Position {
+                x: position.x.clamp(area.x, area.right() - 1),
+                y: position.y.clamp(area.y, area.bottom() - 1),
+            }
+        } else {
+            position
+        };
         if area.is_empty() || !area.contains(position) {
             return None;
         }

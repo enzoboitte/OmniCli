@@ -432,7 +432,7 @@ export type SessionUpdate =
   | { type: "agent_response_started" }
   | {
       type: "agent_activity_update";
-      phase: "working" | "thinking";
+      phase: "working" | "thinking" | "tool_input";
     }
   | { type: "tool_call"; tool_call: ToolCall }
   | { type: "tool_call_update"; tool_call_update: ToolCallUpdate }
