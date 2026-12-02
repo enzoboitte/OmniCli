@@ -116,8 +116,9 @@ interface ContextUsage {
   tokenLimit: number;
   systemTokens?: number;
   toolDefinitionsTokens?: number;
+  mcpToolsTokens?: number;
   conversationTokens?: number;
-  messages: number;
+  messages?: number;
 }
 
 /** What the app sees as one session, whichever runtime answers its prompts. */
@@ -141,6 +142,8 @@ interface LogicalSession {
   contextPercentage?: number;
   /** The provider runtime's last report of the context window in use. */
   contextUsage?: ContextUsage;
+  /** Tokens the provider's API billed for the last request. */
+  lastRequestTokens?: { input: number; output: number };
   streamedMessages: Set<string>;
   responseStarted: boolean;
   pendingPermissions: Map<string, (decision: ProviderPermissionDecision) => void>;
@@ -552,6 +555,7 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   });
   session.group = group;
   session.providerModel = model.id;
+  session.lastRequestTokens = undefined;
 }
 
 function sessionOptions(
@@ -580,6 +584,7 @@ async function switchToProviderModel(session: LogicalSession, model: CatalogMode
     const effort = session.effort && model.supported_effort_levels.includes(session.effort) ? session.effort : undefined;
     await group.handle.setModel(model.sdkId, effort ? { reasoningEffort: effort } : undefined);
     session.providerModel = model.id;
+    session.lastRequestTokens = undefined;
     return;
   }
   await openGroup(session, model);
@@ -1171,15 +1176,51 @@ async function reportContext(session: LogicalSession): Promise<void> {
       source = "reported by the server";
     }
   }
-  const usage = session.contextUsage;
+  let usage = session.contextUsage;
+  try {
+    const info = (await session.group?.handle.rpc?.metadata?.contextInfo?.({
+      promptTokenLimit: window ?? 0,
+      outputTokenLimit: 0,
+      resolveOutputTokenLimit: false,
+    }))?.contextInfo;
+    if (info) {
+      usage = {
+        currentTokens: info.totalTokens,
+        tokenLimit: info.limit,
+        systemTokens: info.systemTokens,
+        toolDefinitionsTokens: info.toolDefinitionsTokens,
+        mcpToolsTokens: info.mcpToolsTokens,
+        conversationTokens: info.conversationTokens,
+        ...(usage?.messages !== undefined ? { messages: usage.messages } : {}),
+      };
+    }
+  } catch {
+    // The last usage report stands in for the measurement.
+  }
   if (!window && usage && usage.tokenLimit > 0) {
     window = usage.tokenLimit;
     source = "assumed by the runtime: the provider's API does not expose it";
   }
   if (session.activeMessageUuid !== messageUuid) return;
   session.discardReply = true;
-  emitText(session, contextReport(session, model, entry, window, source, usage));
+  emitText(session, contextReport(session, model, entry, window, source, usage, session.lastRequestTokens));
   finishTurn(session, false);
+}
+
+/** Tokens the server adds to each request (LibreChat agent instructions), seen only in what its API bills. */
+function serverAddedTokens(usage: ContextUsage | undefined, billed: { input: number; output: number } | undefined): number {
+  if (!usage || !billed) return 0;
+  const added = billed.input + billed.output - usage.currentTokens;
+  return added > Math.max(1_000, usage.currentTokens * 0.1) ? added : 0;
+}
+
+/** The status bar's share of the context window in use. */
+function updateContextPercentage(session: LogicalSession): void {
+  const usage = session.contextUsage;
+  if (!usage) return;
+  const window = catalogModel(session.providerModel ?? "")?.contextWindow ?? usage.tokenLimit;
+  const used = usage.currentTokens + serverAddedTokens(usage, session.lastRequestTokens);
+  if (window > 0) session.contextPercentage = Math.min(100, Math.round((used / window) * 100));
 }
 
 function formatTokens(count: number): string {
@@ -1195,6 +1236,7 @@ function contextReport(
   window: number | undefined,
   source: string | undefined,
   usage: ContextUsage | undefined,
+  billed: { input: number; output: number } | undefined,
 ): string {
   const label = entry ? PROVIDER_LABELS[entry.endpoint.kind] : "provider";
   const account = entry?.endpoint.account ? ` · ${entry.endpoint.account}` : "";
@@ -1203,7 +1245,8 @@ function contextReport(
     "",
     `**Model:** ${model?.display_name ?? session.providerModel ?? "provider"} (${label} · ${entry?.endpoint.name ?? "?"}${account})`,
   ];
-  const used = usage?.currentTokens;
+  const addedByServer = serverAddedTokens(usage, billed);
+  const used = usage ? usage.currentTokens + addedByServer : billed ? billed.input + billed.output : undefined;
   if (window) {
     const pct = used !== undefined ? ` (${Math.min(100, Math.round((used / window) * 100))}%)` : "";
     lines.push(`**Tokens:** ${used !== undefined ? formatTokens(used) : "?"} / ${formatTokens(window)}${pct}`);
@@ -1212,21 +1255,26 @@ function contextReport(
     lines.push(`**Tokens:** ${used !== undefined ? formatTokens(used) : "?"} / unknown`);
     lines.push("**Context window:** unknown, the provider's API does not expose it");
   }
+  if (billed) lines.push(`**Last request:** ${formatTokens(billed.input)} input + ${formatTokens(billed.output)} output tokens, reported by the provider's API`);
   if (!usage) {
-    lines.push("", "No request has been sent to this model yet.");
+    if (!billed) lines.push("", "The usage is measured from the first request sent to this model.");
     return lines.join("\n");
   }
+  const mcp = usage.mcpToolsTokens ?? 0;
   const rows: Array<[string, number | undefined]> = [
     ["System prompt", usage.systemTokens],
-    ["Tool definitions", usage.toolDefinitionsTokens],
-    [`Messages (${usage.messages})`, usage.conversationTokens],
+    ["Tool definitions", usage.toolDefinitionsTokens !== undefined ? usage.toolDefinitionsTokens - mcp : undefined],
+    ["MCP tools", mcp > 0 ? mcp : undefined],
+    [usage.messages !== undefined ? `Messages (${usage.messages})` : "Messages", usage.conversationTokens],
+    ["Added by the server", addedByServer > 0 ? addedByServer : undefined],
   ];
   lines.push("", "| Category | Tokens | Share |", "|---|---:|---:|");
   const share = (count: number) => (window ? `${((count / window) * 100).toFixed(1)}%` : "");
   for (const [name, count] of rows) {
     if (count !== undefined) lines.push(`| ${name} | ${formatTokens(count)} | ${share(count)} |`);
   }
-  if (window) lines.push(`| Free space | ${formatTokens(Math.max(0, window - usage.currentTokens))} | ${share(Math.max(0, window - usage.currentTokens))} |`);
+  const free = window ? Math.max(0, window - (used ?? 0)) : 0;
+  if (window) lines.push(`| Free space | ${formatTokens(free)} | ${share(free)} |`);
   return lines.join("\n");
 }
 
@@ -1348,6 +1396,14 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
       });
       return;
     }
+    case "assistant.usage": {
+      const input = typeof data.inputTokens === "number" ? data.inputTokens : undefined;
+      if (input !== undefined && input > 0) {
+        session.lastRequestTokens = { input, output: typeof data.outputTokens === "number" ? data.outputTokens : 0 };
+        updateContextPercentage(session);
+      }
+      return;
+    }
     case "session.usage_info": {
       const count = (value: unknown) => (typeof value === "number" && value >= 0 ? value : undefined);
       const limit = count(data.tokenLimit) ?? 0;
@@ -1363,9 +1419,7 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
         ...(conversationTokens !== undefined ? { conversationTokens } : {}),
         messages: count(data.messagesLength) ?? 0,
       };
-      // The window the provider's API reports wins over the runtime's default for unknown models.
-      const window = catalogModel(session.providerModel ?? "")?.contextWindow ?? limit;
-      if (window > 0) session.contextPercentage = Math.min(100, Math.round((current / window) * 100));
+      updateContextPercentage(session);
       return;
     }
     case "session.title_changed": {

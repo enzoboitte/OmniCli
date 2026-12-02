@@ -18,6 +18,16 @@ export interface CatalogModel extends AvailableModel {
   contextWindow?: number;
 }
 
+/** The runtime's measurement of a session's context window. */
+export interface ProviderContextInfo {
+  systemTokens: number;
+  conversationTokens: number;
+  toolDefinitionsTokens: number;
+  mcpToolsTokens: number;
+  totalTokens: number;
+  limit: number;
+}
+
 /** A model listed by an OpenAI-compatible endpoint, with its context window when exposed. */
 export type ListedModel = AvailableModel & { contextWindow?: number };
 
@@ -63,6 +73,7 @@ export interface ProviderSessionHandle {
     history?: { compact?: (params?: { customInstructions?: string; trigger?: "manual" }) => Promise<{ success: boolean; tokensRemoved: number; messagesRemoved: number }> };
     quota?: { get?: () => Promise<{ snapshots: Record<string, { isUnlimitedEntitlement: boolean; remainingPercentage: number; resetDateEpochMs?: number } | undefined> }> };
     mcp?: { list?: () => Promise<{ servers: Array<{ name: string; status: string; error?: string }> }> };
+    metadata?: { contextInfo?: (params: { promptTokenLimit: number; outputTokenLimit: number; resolveOutputTokenLimit?: boolean }) => Promise<{ contextInfo?: ProviderContextInfo | null }> };
   };
 }
 

@@ -192,6 +192,17 @@ test("/context reports the usage against the window the provider's API exposes",
   assert.match(text, /\*\*Tokens:\*\* 32\.0k \/ 128k \(25%\)/);
   assert.match(text, /128,000 tokens, reported by the provider's API/);
   assert.match(text, /\| Messages \(3\) \| 20\.0k \| 15\.6% \|/);
+
+  session.emit({ type: "assistant.usage", data: { model: "agent_a", inputTokens: 90_000, outputTokens: 2_000 } });
+  events.length = 0;
+  await handleProviderCommand(prompt(sessionId, "m2", "/context"));
+  await new Promise((resolve) => setImmediate(resolve));
+  const billed = events
+    .filter((event) => (event.update as { type?: string } | undefined)?.type === "agent_message_chunk")
+    .map((event) => (event.update as { content: { text: string } }).content.text)
+    .join("");
+  assert.match(billed, /\*\*Tokens:\*\* 92\.0k \/ 128k \(72%\)/, "the server's own instructions count");
+  assert.match(billed, /\| Added by the server \| 60\.0k \|/);
   assert.ok(events.some((event) => event.event === "turn_complete"));
 
   assert.equal(listedContextWindow({ id: "qwen", context_length: 83_456 }), 83_456);
