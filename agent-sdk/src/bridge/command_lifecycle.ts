@@ -15,6 +15,13 @@ import {
   writeEvent,
 } from "./events.js";
 import { getSessionTranscriptMessages, mapSessionMessagesToUpdates } from "./history.js";
+import {
+  hasStoredTurns,
+  mergeStoredTurns,
+  readStoredTurns,
+  setPendingRestore,
+  storedTurnUpdate,
+} from "./provider_history.js";
 import { bridgeLogger, LOG_TARGETS } from "./logger.js";
 import {
   awaitSessionInitialization,
@@ -278,6 +285,10 @@ async function resume(
       (entry) => entry.sessionId === command.session_id,
     );
     if (!matched) {
+      if (hasStoredTurns(command.session_id)) {
+        await resumeStoredSession(command, requestId);
+        return;
+      }
       bridgeLogger.warn({
         target: LOG_TARGETS.APP_SESSION,
         eventName: "session_resume_lookup_failed",
@@ -301,7 +312,9 @@ async function resume(
         ? { dir: matched.cwd }
         : {},
     );
-    const resumeUpdates = mapSessionMessagesToUpdates(historyMessages);
+    const storedTurns = readStoredTurns(command.session_id);
+    const resumeUpdates = mergeStoredTurns(historyMessages, mapSessionMessagesToUpdates(historyMessages), storedTurns);
+    setPendingRestore(command.session_id, storedTurns);
     const staleSessions = Array.from(sessions.values());
     const hadActiveSession = staleSessions.length > 0;
     bridgeLogger.info({
@@ -347,6 +360,33 @@ async function resume(
       requestId,
     );
   }
+}
+
+/**
+ * A session whose every turn went to provider models: Claude never wrote it, so a new Claude
+ * session takes its id and the saved provider turns are shown again.
+ */
+async function resumeStoredSession(
+  command: Extract<LifecycleCommand, { command: "resume_session" }>,
+  requestId: string | undefined,
+): Promise<void> {
+  const turns = readStoredTurns(command.session_id);
+  const cwd = turns.find((turn) => turn.cwd)?.cwd || process.cwd();
+  setSessionListingDir(cwd);
+  const staleSessions = Array.from(sessions.values());
+  const hadActiveSession = staleSessions.length > 0;
+  const fork = command.launch_settings.fork_session === true;
+  setPendingRestore(command.session_id, turns);
+  const resumeUpdates = turns.map(storedTurnUpdate);
+  await createSession({
+    cwd,
+    ...(fork ? {} : { sessionId: command.session_id }),
+    launchSettings: command.launch_settings,
+    ...(resumeUpdates.length > 0 ? { resumeUpdates } : {}),
+    connectEvent: hadActiveSession ? "session_replaced" : "connected",
+    requestId,
+    ...(hadActiveSession ? { sessionsToCloseAfterConnect: staleSessions } : {}),
+  });
 }
 
 /**

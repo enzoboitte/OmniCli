@@ -114,7 +114,12 @@ fn map_structured_sdk_snapshot(snapshot: StructuredUsageSnapshot) -> UsageSnapsh
             .model_scoped
             .into_iter()
             .map(|window| UsageWindow {
-                label: format!("7-day {}", window.display_name),
+                // Provider quotas ("GitHub Copilot (login) · chat") are monthly, not 7-day.
+                label: if window.display_name.contains(" · ") {
+                    window.display_name
+                } else {
+                    format!("7-day {}", window.display_name)
+                },
                 utilization: window.utilization.clamp(0.0, 100.0),
                 resets_at: window.resets_at.as_deref().and_then(oauth::parse_timestamp),
                 reset_description: None,

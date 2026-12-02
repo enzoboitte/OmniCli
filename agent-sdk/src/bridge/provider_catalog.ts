@@ -94,7 +94,15 @@ export interface ProviderBackend {
   /** The models of an OpenAI-compatible endpoint; throws when it is unreachable or refuses the key. */
   byokModels(endpoint: ResolvedEndpoint): Promise<AvailableModel[]>;
   openSession(options: OpenSessionOptions): Promise<ProviderSessionHandle>;
+  /** The Copilot quota of a GitHub identity, keyed by quota type; absent in tests. */
+  copilotQuota?(endpoint: ResolvedEndpoint): Promise<Record<string, CopilotQuotaSnapshot | undefined>>;
   shutdown(): Promise<void>;
+}
+
+export interface CopilotQuotaSnapshot {
+  isUnlimitedEntitlement: boolean;
+  remainingPercentage: number;
+  resetDate?: string;
 }
 
 export const PROVIDER_LABELS: Record<ProviderKind | "claude", string> = {
@@ -490,6 +498,11 @@ function createCopilotBackend(): ProviderBackend {
         efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
       }));
       return { login: auth.login ?? endpoint.account ?? "GitHub", models };
+    },
+    async copilotQuota(endpoint) {
+      const instance = await client(endpoint.token);
+      const rpc = (instance as unknown as { rpc: { account: { getQuota(params: object): Promise<{ quotaSnapshots: Record<string, CopilotQuotaSnapshot | undefined> }> } } }).rpc;
+      return (await rpc.account.getQuota({})).quotaSnapshots;
     },
     byokModels(endpoint) {
       // Auto-detection probes a local server that is usually absent: fail fast.

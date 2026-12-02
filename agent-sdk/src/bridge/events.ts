@@ -14,6 +14,7 @@ import type {
 } from "../types.js";
 import { buildModeState } from "./commands.js";
 import { mapSdkSessions } from "./history.js";
+import { listStoredSessions } from "./provider_history.js";
 import { bridgeLogger, LOG_TARGETS, logBridgeEventSent } from "./logger.js";
 import {
   detachSessionForClose,
@@ -110,7 +111,8 @@ export function writeEvent(event: BridgeEvent, requestId?: string): void {
   writeEventNow(event, requestId);
 }
 
-type BridgeEventTap = (event: BridgeEvent) => BridgeEvent;
+/** Returning undefined holds the event back; the tap writes it again later. */
+type BridgeEventTap = (event: BridgeEvent) => BridgeEvent | undefined;
 let bridgeEventTap: BridgeEventTap | undefined;
 
 /** Observe, and possibly rewrite, every event before it reaches the app. */
@@ -120,6 +122,7 @@ export function setBridgeEventTap(tap: BridgeEventTap | undefined): void {
 
 function writeEventNow(rawEvent: BridgeEvent, requestId?: string): void {
   const event = bridgeEventTap ? bridgeEventTap(rawEvent) : rawEvent;
+  if (!event) return;
   const envelope: BridgeEventEnvelope = {
     ...(requestId ? { request_id: requestId } : {}),
     ...event,
@@ -500,7 +503,10 @@ export async function emitSessionsList(requestId?: string): Promise<void> {
   });
   try {
     const sdkSessions = await listSessions(currentSessionListOptions());
-    const sessions = mapSdkSessions(sdkSessions, SESSION_LIST_LIMIT);
+    const known = new Set(sdkSessions.map((info) => info.sessionId));
+    const sessions = [...mapSdkSessions(sdkSessions, SESSION_LIST_LIMIT), ...listStoredSessions(sessionListingDir, known)]
+      .sort((a, b) => b.last_modified_ms - a.last_modified_ms)
+      .slice(0, SESSION_LIST_LIMIT);
     bridgeLogger.info({
       target: LOG_TARGETS.APP_SESSION,
       eventName: "sessions_list_completed",

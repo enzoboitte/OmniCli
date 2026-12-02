@@ -67,7 +67,12 @@ export async function getSessionTranscriptMessages(
   return messages.map(message => {
     const record = records.get(message.uuid);
     const rawResult = record?.toolUseResult ?? record?.tool_use_result;
-    return rawResult === undefined ? message : { ...message, tool_use_result: rawResult };
+    const timestamp = record?.timestamp;
+    return {
+      ...message,
+      ...(rawResult === undefined ? {} : { tool_use_result: rawResult }),
+      ...(timestamp === undefined ? {} : { timestamp }),
+    };
   });
 }
 

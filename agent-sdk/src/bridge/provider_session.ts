@@ -48,6 +48,15 @@ import {
   expandCustomCommand,
   providerCommands,
 } from "./provider_claude_config.js";
+import {
+  appendStoredTurn,
+  copyStoredTurns,
+  hasStoredTurns,
+  readStoredTurns,
+  storedTurnUpdate,
+  takePendingRestore,
+  type StoredTurn,
+} from "./provider_history.js";
 import { closeAllSessions } from "./session_lifecycle.js";
 import { asRecordOrNull } from "./shared.js";
 
@@ -114,10 +123,14 @@ interface LogicalSession {
   /** The Claude runtime answers a local command: keep its output out of the shared transcript. */
   discardReply: boolean;
   effort?: EffortLevel;
+  /** Provider quotas being read for the Claude usage snapshot on its way. */
+  pendingUsage?: Promise<StructuredModelUsageWindow[]>;
   closing: boolean;
 }
 
 const CLAUDE_ORIGIN = "claude";
+/** Provider turns of a resumed session: no runtime of this process has seen them. */
+const RESTORED_ORIGIN = "restored";
 const CONTEXT_CHAR_LIMIT = 30_000;
 const ENTRY_CHAR_LIMIT = 6_000;
 
@@ -167,10 +180,20 @@ export async function handleProviderCommand(
     case "resume_session_at": {
       ensureCatalogStarted();
       const provider = command.launch_settings.provider;
+      if (command.command === "create_session" || command.command === "new_session") takePendingRestore();
       if (!provider) {
         await closeAllLogicalSessions();
         pendingClaudeLaunch = { autoApprove: command.launch_settings.permission_mode === "bypassPermissions" };
         return false;
+      }
+      if (command.command === "resume_session" && hasStoredTurns(command.session_id)) {
+        const turns = readStoredTurns(command.session_id);
+        const fork = command.launch_settings.fork_session === true;
+        const sessionId = fork ? randomUUID() : command.session_id;
+        if (fork) copyStoredTurns(command.session_id, sessionId);
+        const cwd = turns.find((turn) => turn.cwd)?.cwd || process.cwd();
+        await startProviderSession(cwd, command.launch_settings, logicalSessions.size > 0, requestId, { sessionId, turns });
+        return true;
       }
       if (command.command === "resume_session" || command.command === "resume_session_at") {
         slashError(command.session_id, `${PROVIDER_LABELS[provider.kind]} sessions cannot be resumed; start a new session instead.`, requestId);
@@ -228,6 +251,7 @@ async function startProviderSession(
   launchSettings: SessionLaunchSettings,
   replacing: boolean,
   requestId: string | undefined,
+  restore?: { sessionId: string; turns: StoredTurn[] },
 ): Promise<void> {
   const config = launchSettings.provider as ProviderConfig;
   let model: CatalogModel;
@@ -240,7 +264,9 @@ async function startProviderSession(
     return;
   }
 
-  const session = newLogicalSession(randomUUID(), cwd, false, launchSettings.permission_mode === "bypassPermissions");
+  const session = newLogicalSession(restore?.sessionId ?? randomUUID(), cwd, false, launchSettings.permission_mode === "bypassPermissions");
+  const historyUpdates = restore ? restore.turns.map(storedTurnUpdate) : [];
+  if (restore) seedTranscript(session, historyUpdates, restore.turns);
   try {
     await openGroup(session, model);
   } catch (error) {
@@ -269,6 +295,7 @@ async function startProviderSession(
       available_models: availableModels(session),
       mode: null,
       fast_mode_state: "off",
+      ...(historyUpdates.length > 0 ? { history_updates: historyUpdates } : {}),
     },
     requestId,
   );
@@ -483,9 +510,12 @@ async function handleSharedCommand(
       return true;
     case "get_context_usage":
     case "get_status_snapshot":
+    case "get_usage":
+      // Claude reports its own limits; the provider quotas join its snapshot (tapEvent).
+      session.pendingUsage = providerUsageWindows();
+      return false;
     case "set_effort":
     case "side_question":
-    case "get_usage":
       if (session.backend !== "provider") return false;
       await handleProviderOnlyCommand(session, command, requestId);
       return true;
@@ -638,12 +668,46 @@ function takeContext(session: LogicalSession, origin: string): string | undefine
   ].join("\n");
 }
 
-function recordUserPrompt(session: LogicalSession, text: string): void {
+function recordUserPrompt(session: LogicalSession, text: string, shown = text): void {
   const origin = currentOrigin(session);
   session.turnOrigin = origin;
   if (!text.trim()) return;
   session.transcript.push({ role: "user", text, origin, model: currentModelId(session) });
   session.seen.set(origin, session.transcript.length);
+  if (origin !== CLAUDE_ORIGIN) storeTurn(session, "user", shown);
+}
+
+/** Save a provider turn: the Claude session file never holds it. */
+function storeTurn(session: LogicalSession, role: "user" | "assistant", text: string): void {
+  if (!text.trim()) return;
+  appendStoredTurn(session.sessionId, { role, text, model: currentModelId(session), ts: Date.now(), cwd: session.cwd });
+}
+
+/** Rebuild the shared transcript of a resumed session from its history. */
+function seedTranscript(session: LogicalSession, updates: SessionUpdate[], turns: StoredTurn[]): void {
+  const stored = new Map(turns.map((turn) => [`${turn.role}\u0000${turn.text}`, turn]));
+  let last: TranscriptEntry | undefined;
+  for (const update of updates) {
+    if (update.type !== "user_message_chunk" && update.type !== "agent_message_chunk") {
+      last = undefined;
+      continue;
+    }
+    if (update.content.type !== "text") continue;
+    const role = update.type === "user_message_chunk" ? "user" : "assistant";
+    const text = update.content.text;
+    const turn = stored.get(`${role}\u0000${text}`);
+    if (turn) {
+      session.transcript.push({ role, text, origin: RESTORED_ORIGIN, model: turn.model || "provider" });
+      last = undefined;
+    } else if (last && last.role === role) {
+      last.text += text;
+    } else {
+      last = { role, text, origin: CLAUDE_ORIGIN, model: CLAUDE_ORIGIN };
+      session.transcript.push(last);
+    }
+  }
+  // Claude remembers its own turns, not the provider ones: those reach it as context.
+  session.seen.set(CLAUDE_ORIGIN, 0);
 }
 
 function injectIntoClaudePrompt(session: LogicalSession, command: Extract<BridgeCommand, { command: "prompt" }>): void {
@@ -663,11 +727,12 @@ function commitAssistantTurn(session: LogicalSession): void {
   if (!text) return;
   const origin = session.turnOrigin ?? currentOrigin(session);
   session.transcript.push({ role: "assistant", text, origin, model: currentModelId(session) });
+  if (origin !== CLAUDE_ORIGIN) storeTurn(session, "assistant", text);
   if (session.seen.get(origin) === session.transcript.length - 1) session.seen.set(origin, session.transcript.length);
 }
 
 /** Observe what the app receives: register Claude sessions, add catalog models, record replies. */
-function tapEvent(event: BridgeEvent): BridgeEvent {
+function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
   if (event.event === "connected" || event.event === "session_replaced") {
     if (logicalSessions.get(event.session_id)?.claude === false) return event;
     for (const [id, other] of logicalSessions) {
@@ -680,6 +745,11 @@ function tapEvent(event: BridgeEvent): BridgeEvent {
     if (!session) {
       session = newLogicalSession(event.session_id, event.cwd, true, pendingClaudeLaunch?.autoApprove ?? false);
       logicalSessions.set(event.session_id, session);
+      const restore = takePendingRestore();
+      if (restore) {
+        if (restore.sourceId !== event.session_id) copyStoredTurns(restore.sourceId, event.session_id);
+        seedTranscript(session, event.history_updates ?? [], restore.turns);
+      }
     }
     session.claudeModels = event.available_models;
     const registered = session;
@@ -704,6 +774,11 @@ function tapEvent(event: BridgeEvent): BridgeEvent {
     }
   } else if (event.event === "turn_complete" || event.event === "turn_error") {
     commitAssistantTurn(session);
+  } else if (event.event === "usage_snapshot" && session.pendingUsage) {
+    const pending = session.pendingUsage;
+    session.pendingUsage = undefined;
+    void pending.then((windows) => writeEvent(mergeUsage(event, windows)));
+    return undefined;
   }
   return event;
 }
@@ -811,6 +886,7 @@ function enqueuePrompt(
   };
   if (text.length === 0 && attachments.length === 0) return reject("prompt contained no supported content");
   let userText = text.join("\n\n");
+  const typedText = userText;
   const slash = /^\s*\/([A-Za-z][\w:.-]*)(?:\s+([\s\S]*))?$/.exec(userText);
   if (slash) {
     const name = (slash[1] as string).toLowerCase();
@@ -837,7 +913,7 @@ function enqueuePrompt(
   }
   const origin = currentOrigin(session);
   const context = takeContext(session, origin);
-  recordUserPrompt(session, userText);
+  recordUserPrompt(session, userText, typedText);
   const prompt = context ? `${context}\n\n${userText}` : userText;
   session.queue.push({ kind: "prompt", messageUuid: command.message_uuid, prompt, attachments });
   writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
@@ -1034,32 +1110,80 @@ async function setProviderEffort(session: LogicalSession, effort: EffortLevel | 
   emitSessionUpdate(session.sessionId, { type: "config_option_update", option_id: "effortLevel", value: effort }, requestId);
 }
 
+/** The quota of every connected Copilot account. Other providers expose none. */
+async function providerUsageWindows(): Promise<StructuredModelUsageWindow[]> {
+  const backend = providerBackend();
+  if (!backend.copilotQuota) return [];
+  const accounts = catalogEntries().filter((entry) => entry.endpoint.kind === "github-copilot" && entry.status.state !== "error");
+  const results = await Promise.all(accounts.map(async (entry) => {
+    try {
+      const snapshots = await (backend.copilotQuota as NonNullable<typeof backend.copilotQuota>)(entry.endpoint);
+      const who = entry.status.account || entry.endpoint.account || entry.status.name;
+      const windows: StructuredModelUsageWindow[] = [];
+      for (const [name, snapshot] of Object.entries(snapshots)) {
+        if (!snapshot || snapshot.isUnlimitedEntitlement) continue;
+        windows.push({
+          display_name: `${entry.status.label} (${who}) · ${name.replaceAll("_", " ")}`,
+          utilization: Math.max(0, Math.min(100, 100 - snapshot.remainingPercentage)),
+          ...(snapshot.resetDate ? { resets_at: new Date(snapshot.resetDate).toISOString() } : {}),
+        });
+      }
+      return windows;
+    } catch {
+      return [];
+    }
+  }));
+  return results.flat();
+}
+
+/** Connected providers that report no quota, named in the subscription line. */
+function quotaLessProviders(): string[] {
+  const names = catalogEntries()
+    .filter((entry) => entry.endpoint.kind !== "github-copilot" && entry.status.state !== "error")
+    .map((entry) => entry.status.label);
+  return Array.from(new Set(names));
+}
+
+function mergeUsage(
+  event: Extract<BridgeEvent, { event: "usage_snapshot" }>,
+  windows: StructuredModelUsageWindow[],
+): Extract<BridgeEvent, { event: "usage_snapshot" }> {
+  const others = quotaLessProviders();
+  const suffix = others.length > 0 ? ` + ${others.join(", ")} (no quota)` : "";
+  if (event.snapshot) {
+    const claudeLimits = event.snapshot.rate_limits_available !== false;
+    return {
+      ...event,
+      snapshot: {
+        ...event.snapshot,
+        subscription_type: `${event.snapshot.subscription_type ?? "Claude"}${suffix}`,
+        rate_limits_available: claudeLimits || windows.length > 0,
+        model_scoped: [...(claudeLimits ? event.snapshot.model_scoped ?? [] : []), ...windows],
+      },
+    };
+  }
+  if (windows.length === 0) return event;
+  return {
+    event: "usage_snapshot",
+    session_id: event.session_id,
+    snapshot: { subscription_type: `GitHub Copilot${suffix}`, rate_limits_available: true, model_scoped: windows },
+  };
+}
+
 async function reportUsage(session: LogicalSession, label: string, requestId: string | undefined): Promise<void> {
   const sessionId = session.sessionId;
-  const quota = session.group?.handle.rpc?.quota?.get;
-  if (!session.group?.copilot || !quota) {
-    writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `${label} does not report usage limits.` }, requestId);
+  const windows = await providerUsageWindows();
+  const others = quotaLessProviders();
+  if (windows.length === 0) {
+    writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `${others.length > 0 ? others.join(", ") : label} does not report usage limits.` }, requestId);
     return;
   }
-  try {
-    const { snapshots } = await quota();
-    const windows: StructuredModelUsageWindow[] = [];
-    for (const [name, snapshot] of Object.entries(snapshots)) {
-      if (!snapshot || snapshot.isUnlimitedEntitlement) continue;
-      windows.push({
-        display_name: name.replaceAll("_", " "),
-        utilization: Math.max(0, Math.min(100, 100 - snapshot.remainingPercentage)),
-        ...(snapshot.resetDateEpochMs ? { resets_at: new Date(snapshot.resetDateEpochMs).toISOString() } : {}),
-      });
-    }
-    writeEvent({
-      event: "usage_snapshot",
-      session_id: sessionId,
-      snapshot: { subscription_type: "GitHub Copilot", rate_limits_available: windows.length > 0, model_scoped: windows },
-    }, requestId);
-  } catch (error) {
-    writeEvent({ event: "usage_snapshot", session_id: sessionId, error: `failed to read Copilot usage: ${errorMessage(error)}` }, requestId);
-  }
+  const suffix = others.length > 0 ? ` + ${others.join(", ")} (no quota)` : "";
+  writeEvent({
+    event: "usage_snapshot",
+    session_id: sessionId,
+    snapshot: { subscription_type: `GitHub Copilot${suffix}`, rate_limits_available: true, model_scoped: windows },
+  }, requestId);
 }
 
 function exportTranscript(session: LogicalSession, requestId: string | undefined): void {
