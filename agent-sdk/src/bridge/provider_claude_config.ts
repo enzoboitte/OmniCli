@@ -175,6 +175,7 @@ function listCommandFiles(dir: string, prefix: string[], out: Map<string, Availa
 export function providerCommands(cwd: string): AvailableCommand[] {
   const commands = new Map<string, AvailableCommand>([
     ["compact", { name: "compact", description: "Summarize the conversation to free context", input_hint: "[instructions]", builtin: true }],
+    ["context", { name: "context", description: "Show the context usage of the current model", builtin: true }],
     ["init", { name: "init", description: "Create a CLAUDE.md file describing the codebase", builtin: true }],
     ["review", { name: "review", description: "Review a pull request", input_hint: "[pr]", builtin: true }],
     ["security-review", { name: "security-review", description: "Security review of the pending changes", builtin: true }],

@@ -33,6 +33,7 @@ import {
   ensureCatalogStarted,
   onCatalogChange,
   PROVIDER_LABELS,
+  probeContextWindow,
   providerBackend,
   setCliProvider,
   type CatalogEntry,
@@ -83,7 +84,7 @@ interface ProviderRuntimeEvent {
 }
 
 interface QueuedPrompt {
-  kind: "prompt" | "compact";
+  kind: "prompt" | "compact" | "context";
   messageUuid: string;
   prompt: string;
   attachments: Array<{ type: "blob"; data: string; mimeType: string }>;
@@ -110,6 +111,15 @@ interface ProviderGroup {
   unsubscribe: () => void;
 }
 
+interface ContextUsage {
+  currentTokens: number;
+  tokenLimit: number;
+  systemTokens?: number;
+  toolDefinitionsTokens?: number;
+  conversationTokens?: number;
+  messages: number;
+}
+
 /** What the app sees as one session, whichever runtime answers its prompts. */
 interface LogicalSession {
   sessionId: string;
@@ -129,6 +139,8 @@ interface LogicalSession {
   activeMessageUuid?: string;
   turnError?: string;
   contextPercentage?: number;
+  /** The provider runtime's last report of the context window in use. */
+  contextUsage?: ContextUsage;
   streamedMessages: Set<string>;
   responseStarted: boolean;
   pendingPermissions: Map<string, (decision: ProviderPermissionDecision) => void>;
@@ -951,7 +963,7 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
 // --- Inventory ------------------------------------------------------------------------------
 
 function availableModels(session: LogicalSession): AvailableModel[] {
-  const models = catalogModels().map(({ sdkId: _sdkId, provider: _provider, ...model }) => model);
+  const models = catalogModels().map(({ sdkId: _sdkId, provider: _provider, contextWindow: _window, ...model }) => model);
   if (session.claude) return [...session.claudeModels, ...models];
   return session.claudeLaunch ? [...loadClaudeModels(), ...models] : models;
 }
@@ -1058,8 +1070,8 @@ function enqueuePrompt(
   if (slash) {
     const name = (slash[1] as string).toLowerCase();
     const args = (slash[2] ?? "").trim();
-    if (name === "compact") {
-      session.queue.push({ kind: "compact", messageUuid: command.message_uuid, prompt: args, attachments: [] });
+    if (name === "compact" || name === "context") {
+      session.queue.push({ kind: name, messageUuid: command.message_uuid, prompt: args, attachments: [] });
       writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
       dispatchNextPrompt(session);
       return true;
@@ -1099,6 +1111,10 @@ function dispatchNextPrompt(session: LogicalSession): void {
   session.streamedMessages.clear();
   writeEvent({ event: "user_message_started", session_id: session.sessionId, message_uuid: next.messageUuid, source: "command_lifecycle" });
   emitSessionUpdate(session.sessionId, { type: "session_status_update", status: "requesting" });
+  if (next.kind === "context") {
+    void reportContext(session);
+    return;
+  }
   if (!group) {
     session.turnError = "no provider model is selected";
     finishTurn(session, false);
@@ -1139,6 +1155,79 @@ async function compactProviderSession(session: LogicalSession, group: ProviderGr
     emitSessionUpdate(id, { type: "compaction_update", phase: "finished", result: "failed", error_code: "unknown", error: errorMessage(error) });
   }
   if (session.group === group) finishTurn(session, false);
+}
+
+/** `/context` of a provider model: its usage against the window the provider's API reports. */
+async function reportContext(session: LogicalSession): Promise<void> {
+  const messageUuid = session.activeMessageUuid;
+  const model = catalogModel(session.providerModel ?? "");
+  const entry = currentEntry(session);
+  let window = model?.contextWindow;
+  let source = window ? "reported by the provider's API" : undefined;
+  if (!window && model && entry) {
+    window = await probeContextWindow(entry.endpoint, model.id.slice(model.provider.length + 1));
+    if (window) {
+      model.contextWindow = window;
+      source = "reported by the server";
+    }
+  }
+  const usage = session.contextUsage;
+  if (!window && usage && usage.tokenLimit > 0) {
+    window = usage.tokenLimit;
+    source = "assumed by the runtime: the provider's API does not expose it";
+  }
+  if (session.activeMessageUuid !== messageUuid) return;
+  session.discardReply = true;
+  emitText(session, contextReport(session, model, entry, window, source, usage));
+  finishTurn(session, false);
+}
+
+function formatTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(count % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 100_000 ? 0 : 1)}k`;
+  return String(count);
+}
+
+function contextReport(
+  session: LogicalSession,
+  model: CatalogModel | undefined,
+  entry: CatalogEntry | undefined,
+  window: number | undefined,
+  source: string | undefined,
+  usage: ContextUsage | undefined,
+): string {
+  const label = entry ? PROVIDER_LABELS[entry.endpoint.kind] : "provider";
+  const account = entry?.endpoint.account ? ` · ${entry.endpoint.account}` : "";
+  const lines = [
+    "## Context Usage",
+    "",
+    `**Model:** ${model?.display_name ?? session.providerModel ?? "provider"} (${label} · ${entry?.endpoint.name ?? "?"}${account})`,
+  ];
+  const used = usage?.currentTokens;
+  if (window) {
+    const pct = used !== undefined ? ` (${Math.min(100, Math.round((used / window) * 100))}%)` : "";
+    lines.push(`**Tokens:** ${used !== undefined ? formatTokens(used) : "?"} / ${formatTokens(window)}${pct}`);
+    lines.push(`**Context window:** ${window.toLocaleString("en-US")} tokens, ${source}`);
+  } else {
+    lines.push(`**Tokens:** ${used !== undefined ? formatTokens(used) : "?"} / unknown`);
+    lines.push("**Context window:** unknown, the provider's API does not expose it");
+  }
+  if (!usage) {
+    lines.push("", "No request has been sent to this model yet.");
+    return lines.join("\n");
+  }
+  const rows: Array<[string, number | undefined]> = [
+    ["System prompt", usage.systemTokens],
+    ["Tool definitions", usage.toolDefinitionsTokens],
+    [`Messages (${usage.messages})`, usage.conversationTokens],
+  ];
+  lines.push("", "| Category | Tokens | Share |", "|---|---:|---:|");
+  const share = (count: number) => (window ? `${((count / window) * 100).toFixed(1)}%` : "");
+  for (const [name, count] of rows) {
+    if (count !== undefined) lines.push(`| ${name} | ${formatTokens(count)} | ${share(count)} |`);
+  }
+  if (window) lines.push(`| Free space | ${formatTokens(Math.max(0, window - usage.currentTokens))} | ${share(Math.max(0, window - usage.currentTokens))} |`);
+  return lines.join("\n");
 }
 
 function emitText(session: LogicalSession, text: string): void {
@@ -1260,9 +1349,23 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
       return;
     }
     case "session.usage_info": {
-      const limit = typeof data.tokenLimit === "number" ? data.tokenLimit : 0;
-      const current = typeof data.currentTokens === "number" ? data.currentTokens : 0;
-      if (limit > 0) session.contextPercentage = Math.min(100, Math.round((current / limit) * 100));
+      const count = (value: unknown) => (typeof value === "number" && value >= 0 ? value : undefined);
+      const limit = count(data.tokenLimit) ?? 0;
+      const current = count(data.currentTokens) ?? 0;
+      const systemTokens = count(data.systemTokens);
+      const toolDefinitionsTokens = count(data.toolDefinitionsTokens);
+      const conversationTokens = count(data.conversationTokens);
+      session.contextUsage = {
+        currentTokens: current,
+        tokenLimit: limit,
+        ...(systemTokens !== undefined ? { systemTokens } : {}),
+        ...(toolDefinitionsTokens !== undefined ? { toolDefinitionsTokens } : {}),
+        ...(conversationTokens !== undefined ? { conversationTokens } : {}),
+        messages: count(data.messagesLength) ?? 0,
+      };
+      // The window the provider's API reports wins over the runtime's default for unknown models.
+      const window = catalogModel(session.providerModel ?? "")?.contextWindow ?? limit;
+      if (window > 0) session.contextPercentage = Math.min(100, Math.round((current / window) * 100));
       return;
     }
     case "session.title_changed": {

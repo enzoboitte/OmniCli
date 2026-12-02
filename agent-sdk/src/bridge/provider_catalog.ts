@@ -14,7 +14,12 @@ export interface CatalogModel extends AvailableModel {
   sdkId: string;
   /** Name of the catalog entry serving the model. */
   provider: string;
+  /** Context window in tokens, as the provider's API reports it. */
+  contextWindow?: number;
 }
+
+/** A model listed by an OpenAI-compatible endpoint, with its context window when exposed. */
+export type ListedModel = AvailableModel & { contextWindow?: number };
 
 /** A provider connection after secrets and defaults are resolved. */
 export interface ResolvedEndpoint {
@@ -95,9 +100,9 @@ export interface ProviderUserInputResponse {
 /** The runtime that serves provider models; the Copilot SDK in production, a fake in tests. */
 export interface ProviderBackend {
   /** The signed-in login and models of a Copilot identity; throws when it cannot serve models. */
-  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string; efforts?: string[] }>; api?: string }>;
+  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string; efforts?: string[]; contextWindow?: number }>; api?: string }>;
   /** The models of an OpenAI-compatible endpoint; throws when it is unreachable or refuses the key. */
-  byokModels(endpoint: ResolvedEndpoint): Promise<AvailableModel[]>;
+  byokModels(endpoint: ResolvedEndpoint): Promise<ListedModel[]>;
   openSession(options: OpenSessionOptions): Promise<ProviderSessionHandle>;
   /** The Copilot quota of a GitHub identity, keyed by quota type; absent in tests. */
   copilotQuota?(endpoint: ResolvedEndpoint): Promise<Record<string, CopilotQuotaSnapshot | undefined>>;
@@ -324,6 +329,7 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
         display_name: model.name || model.id,
         description: `${PROVIDER_LABELS[endpoint.kind]} (${login}${api ? ", direct API" : ""})`,
         ...effortSupport(model.efforts ?? []),
+        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
       }));
       return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
     }
@@ -512,7 +518,56 @@ function copilotRuntimeEnv(): Record<string, string | undefined> {
   return env;
 }
 
-async function listOpenAiModels(baseUrl: string, apiKey: string | undefined, timeoutMs: number): Promise<AvailableModel[]> {
+/** A positive token count, or undefined. */
+function tokenCount(value: unknown): number | undefined {
+  const count = typeof value === "string" ? Number(value) : value;
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : undefined;
+}
+
+/** The context window an OpenAI-compatible `/models` entry exposes, under the field its server uses. */
+export function listedContextWindow(model: Record<string, unknown>): number | undefined {
+  const meta = asRecordOrNull(model.meta);
+  const limits = asRecordOrNull(asRecordOrNull(model.capabilities)?.limits);
+  return tokenCount(model.context_length)
+    ?? tokenCount(model.context_window)
+    ?? tokenCount(model.max_context_length)
+    ?? tokenCount(model.max_model_len)
+    ?? tokenCount(model.inputTokenLimit)
+    ?? tokenCount(limits?.max_context_window_tokens)
+    ?? tokenCount(meta?.n_ctx)
+    ?? tokenCount(meta?.n_ctx_train);
+}
+
+/**
+ * The context window a local server runs a model with, when `/models` does not say:
+ * Ollama's `/api/show`, then llama.cpp's `/props`.
+ */
+export async function probeContextWindow(endpoint: ResolvedEndpoint, modelId: string): Promise<number | undefined> {
+  if (!endpoint.baseUrl || (endpoint.kind !== "ollama" && endpoint.kind !== "llama-cpp")) return undefined;
+  const root = endpoint.baseUrl.replace(/\/v1$/, "");
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
+  };
+  const json = async (url: string, init: RequestInit = {}) => {
+    try {
+      const response = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(5_000) });
+      return response.ok ? asRecordOrNull(await response.json()) : null;
+    } catch {
+      return null;
+    }
+  };
+  if (endpoint.kind === "ollama") {
+    const show = await json(`${root}/api/show`, { method: "POST", body: JSON.stringify({ model: modelId }) });
+    const info = asRecordOrNull(show?.model_info);
+    const key = info ? Object.keys(info).find((name) => name.endsWith(".context_length")) : undefined;
+    return key ? tokenCount(info?.[key]) : undefined;
+  }
+  const props = await json(`${root}/props?model=${encodeURIComponent(modelId)}`);
+  return tokenCount(asRecordOrNull(props?.default_generation_settings)?.n_ctx) ?? tokenCount(props?.n_ctx);
+}
+
+async function listOpenAiModels(baseUrl: string, apiKey: string | undefined, timeoutMs: number): Promise<ListedModel[]> {
   const response = await fetch(`${baseUrl}/models`, {
     headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
     signal: AbortSignal.timeout(timeoutMs),
@@ -524,20 +579,28 @@ async function listOpenAiModels(baseUrl: string, apiKey: string | undefined, tim
   }
   const body = asRecordOrNull(await response.json());
   const data = Array.isArray(body?.data) ? body.data : [];
-  return data.flatMap((entry): AvailableModel[] => {
+  return data.flatMap((entry): ListedModel[] => {
     const record = asRecordOrNull(entry);
     const id = typeof record?.id === "string" ? record.id : undefined;
     if (!record || !id) return [];
     const name = typeof record.name === "string" && record.name ? record.name : id;
     const description = typeof record.description === "string" && record.description ? record.description : undefined;
-    return [{ id, display_name: name, ...(description ? { description } : {}), supports_effort: false, supported_effort_levels: [] }];
+    const contextWindow = listedContextWindow(record);
+    return [{
+      id,
+      display_name: name,
+      ...(description ? { description } : {}),
+      supports_effort: false,
+      supported_effort_levels: [],
+      ...(contextWindow ? { contextWindow } : {}),
+    }];
   });
 }
 
 export const COPILOT_API_HEADERS = { "Copilot-Integration-Id": "copilot-developer-cli" } as const;
 
 /** The chat models the Copilot API really serves to a token: the listed ones that answer a probe. */
-async function copilotDirectModels(token: string): Promise<{ api: string; models: Array<{ id: string; name: string }> }> {
+async function copilotDirectModels(token: string): Promise<{ api: string; models: Array<{ id: string; name: string; contextWindow?: number }> }> {
   const headers = { Authorization: `Bearer ${token}`, "User-Agent": "omnicli", ...COPILOT_API_HEADERS };
   const user = asRecordOrNull(await (await fetch("https://api.github.com/copilot_internal/user", {
     headers: { Authorization: `token ${token}`, "User-Agent": "omnicli" },
@@ -559,7 +622,8 @@ async function copilotDirectModels(token: string): Promise<{ api: string; models
     // Dated snapshots, internal search models and legacy previews duplicate the useful ones.
     if (policy?.state === "disabled" || /-\d{4}(-\d{2}-\d{2})?$|^copilot-|^gpt-3\.5|preview/.test(id)) return [];
     if (endpointsList && !endpointsList.includes("/chat/completions")) return [];
-    return [{ id, name: typeof model?.name === "string" && model.name ? model.name : id }];
+    const contextWindow = model ? listedContextWindow(model) : undefined;
+    return [{ id, name: typeof model?.name === "string" && model.name ? model.name : id, ...(contextWindow ? { contextWindow } : {}) }];
   });
   const served = await Promise.all(candidates.map(async (model) => {
     try {
@@ -575,7 +639,7 @@ async function copilotDirectModels(token: string): Promise<{ api: string; models
       return undefined;
     }
   }));
-  return { api, models: served.filter((model): model is { id: string; name: string } => model !== undefined) };
+  return { api, models: served.filter((model): model is (typeof candidates)[number] => model !== undefined) };
 }
 
 function createCopilotBackend(): ProviderBackend {
@@ -613,11 +677,15 @@ function createCopilotBackend(): ProviderBackend {
           ? `GitHub account "${endpoint.account}" is not authorized for Copilot`
           : "not signed in: run `copilot login`, or add an account with /provider add");
       }
-      const models = (await instance.listModels()).map((model) => ({
-        id: model.id,
-        name: model.name,
-        efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
-      }));
+      const models = (await instance.listModels()).map((model) => {
+        const contextWindow = listedContextWindow(model as unknown as Record<string, unknown>);
+        return {
+          id: model.id,
+          name: model.name,
+          efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
+          ...(contextWindow ? { contextWindow } : {}),
+        };
+      });
       const login = auth.login ?? endpoint.account ?? "GitHub";
       if (models.length > 0 || !endpoint.token) return { login, models };
       // Some plans (Copilot for students) get no model in the runtime picker while the API
@@ -682,6 +750,8 @@ function createCopilotBackend(): ProviderBackend {
                     id: model.sdkId.slice(endpoint.name.length + 1),
                     provider: endpoint.name,
                     name: model.display_name,
+                    // The runtime sizes compaction and its usage reports to this window.
+                    ...(model.contextWindow ? { maxContextWindowTokens: model.contextWindow } : {}),
                   }))),
               },
             }

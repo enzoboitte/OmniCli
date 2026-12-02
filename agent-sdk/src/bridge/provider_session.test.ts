@@ -7,6 +7,7 @@ import {
   catalogReady,
   claudeApiKey,
   configureProviders,
+  listedContextWindow,
   providerApiKey,
   resolveCopilotAccountToken,
   setProviderBackendForTests,
@@ -42,7 +43,7 @@ function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] }
       return { login: "me", models: [{ id: "gpt-x", name: "GPT X" }] };
     },
     async byokModels(endpoint) {
-      if (endpoint.kind === "librechat") return [model("agent_a", "Agent A")];
+      if (endpoint.kind === "librechat") return [{ ...model("agent_a", "Agent A"), contextWindow: 128_000 }];
       throw new Error("unreachable");
     },
     async openSession(options) {
@@ -170,6 +171,33 @@ test("a provider error ends the turn with turn_error and starts the queued promp
   assert.equal(error?.queued_turn_count, 1);
   assert.deepEqual(session.sent, ["first", "second"]);
   assert.ok(events.some((event) => event.event === "user_message_started" && event.message_uuid === "m2"));
+});
+
+test("/context reports the usage against the window the provider's API exposes", async (t) => {
+  const { events, session, sessionId } = await startProviderOnlySession(t);
+  assert.equal(session.options.byok[0]?.models[0]?.contextWindow, 128_000);
+  session.emit({
+    type: "session.usage_info",
+    data: { currentTokens: 32_000, tokenLimit: 64_000, systemTokens: 8_000, toolDefinitionsTokens: 4_000, conversationTokens: 20_000, messagesLength: 3 },
+  });
+  events.length = 0;
+  await handleProviderCommand(prompt(sessionId, "m1", "/context"));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(session.sent, [], "the model is not prompted");
+  const text = events
+    .filter((event) => (event.update as { type?: string } | undefined)?.type === "agent_message_chunk")
+    .map((event) => (event.update as { content: { text: string } }).content.text)
+    .join("");
+  assert.match(text, /\*\*Tokens:\*\* 32\.0k \/ 128k \(25%\)/);
+  assert.match(text, /128,000 tokens, reported by the provider's API/);
+  assert.match(text, /\| Messages \(3\) \| 20\.0k \| 15\.6% \|/);
+  assert.ok(events.some((event) => event.event === "turn_complete"));
+
+  assert.equal(listedContextWindow({ id: "qwen", context_length: 83_456 }), 83_456);
+  assert.equal(listedContextWindow({ id: "local", meta: { n_ctx_train: 32_768 } }), 32_768);
+  assert.equal(listedContextWindow({ id: "gpt", capabilities: { limits: { max_context_window_tokens: 400_000 } } }), 400_000);
+  assert.equal(listedContextWindow({ id: "gpt-4o" }), undefined);
 });
 
 test("cancel aborts the active turn and drops queued prompts", async (t) => {
