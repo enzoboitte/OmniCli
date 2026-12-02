@@ -43,7 +43,9 @@ export class ArtifactFilter {
 
   /** The text still held at the end of a reply. */
   flush(): string {
-    const out = this.releaseHeld() + this.partial;
+    // The closing `:::` usually ends the reply without a trailing newline.
+    const last = this.partial === "" ? "" : this.line(this.partial);
+    const out = this.releaseHeld() + last.replace(/\n$/, "");
     this.partial = "";
     this.lineOpen = false;
     this.state = "normal";

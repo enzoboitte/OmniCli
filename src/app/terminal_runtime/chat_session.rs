@@ -29,6 +29,7 @@ pub(super) struct ChatTerminalSession<I: TerminalIo = NativeTerminalIo> {
     terminal: ChatTerminal<I>,
     history: HistoryCommitState,
     preparation: Option<Box<ReplayPreparation>>,
+    was_reading: bool,
 }
 
 struct ReplayPreparation {
@@ -149,6 +150,7 @@ impl ChatTerminalSession {
             terminal: ChatTerminal::new(owned_top),
             history: HistoryCommitState::default(),
             preparation: None,
+            was_reading: false,
         }
     }
 }
@@ -270,6 +272,13 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
         } else if !app.config.auto_scroll_effective() {
             app.chat_render.viewport.pause();
         }
+        let reading = app.chat_render.viewport.is_reading();
+        if self.was_reading && !reading && !app.shutdown_requested() {
+            // Reading covered the screen with its own copy of history; restore the
+            // terminal scrollback so live mode does not resume over a blank screen.
+            self.clear_for_purge_replay(app, ChatPurgeReplayOptions::terminal_history_out_of_sync());
+        }
+        self.was_reading = reading;
         let base_excluded_ids = self.base_history_excluded_ids();
         let serialization_excluded_ids = if app.chat_render.viewport.is_reading() {
             BTreeSet::new()
