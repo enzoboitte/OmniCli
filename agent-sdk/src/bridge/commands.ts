@@ -12,6 +12,7 @@ import type {
   QuestionOutcome,
   RefusalFallbackPromptChoice,
   RewindRestoreMode,
+  ExecutionMode,
   SessionLaunchSettings,
   ProviderConfig,
   ProviderEndpoint,
@@ -307,6 +308,14 @@ function parseProviderEndpoints(
   });
 }
 
+function expectExecutionMode(record: Record<string, unknown>, key: string, context: string): ExecutionMode {
+  const value = record[key];
+  if (value !== "classic" && value !== "agent") {
+    throw new Error(`${context}.${key} must be "classic" or "agent"`);
+  }
+  return value;
+}
+
 function optionalLaunchSettings(
   record: Record<string, unknown>,
   key: string,
@@ -328,6 +337,7 @@ function optionalLaunchSettings(
   const name = optionalString(parsed, "name", where);
   const forkSession = optionalBoolean(parsed, "fork_session", where);
   const startModel = optionalString(parsed, "start_model", where);
+  const executionMode = parsed.execution_mode == null ? undefined : expectExecutionMode(parsed, "execution_mode", where);
   const additionalDirectories = parsed.additional_directories == null
     ? []
     : expectStringArray(parsed, "additional_directories", where);
@@ -348,6 +358,7 @@ function optionalLaunchSettings(
     ...(name ? { name } : {}),
     ...(forkSession ? { fork_session: true } : {}),
     ...(startModel ? { start_model: startModel } : {}),
+    ...(executionMode ? { execution_mode: executionMode } : {}),
     ...(additionalDirectories.length > 0 ? { additional_directories: additionalDirectories } : {}),
     ...(settings !== undefined ? { settings } : {}),
     ...(mcpConfigs.length > 0 ? { mcp_configs: mcpConfigs } : {}),
@@ -624,6 +635,12 @@ export function parseCommandEnvelope(line: string): {
           command: "set_fast_mode",
           session_id: expectString(raw, "session_id", "set_fast_mode"),
           enabled: expectBoolean(raw, "enabled", "set_fast_mode"),
+        };
+      case "set_execution_mode":
+        return {
+          command: "set_execution_mode",
+          session_id: expectString(raw, "session_id", "set_execution_mode"),
+          execution_mode: expectExecutionMode(raw, "execution_mode", "set_execution_mode"),
         };
       case "generate_session_title":
         return {

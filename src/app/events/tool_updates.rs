@@ -51,11 +51,19 @@ fn apply_tool_call_update_to_indexed_block(
     else {
         return false;
     };
-    let tc = tc.as_mut();
+    apply_tool_call_update(tc, tcu, &app.cwd_raw)
+}
+
+/// Apply a tool call update to its card; returns whether the card changed.
+pub(crate) fn apply_tool_call_update(
+    tc: &mut ToolCallInfo,
+    tcu: &model::ToolCallUpdate,
+    cwd_raw: &str,
+) -> bool {
     let mut changed = false;
     changed |= tc.add_source_message_uuid(tcu.source_message_uuid.as_deref());
     changed |= apply_tool_call_status_update(tc, tcu.fields.status);
-    changed |= apply_tool_call_title_update(tc, tcu.fields.title.as_deref(), &app.cwd_raw);
+    changed |= apply_tool_call_title_update(tc, tcu.fields.title.as_deref(), cwd_raw);
     changed |= apply_tool_call_content_update(tc, tcu.fields.content.as_deref());
     changed |= apply_tool_call_raw_input_update(tc, tcu.fields.raw_input.as_ref());
     changed |= apply_tool_call_locations_update(tc, tcu.fields.locations.as_ref());

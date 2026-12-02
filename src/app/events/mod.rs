@@ -31,6 +31,8 @@ use std::fmt::Write as _;
 
 pub use client::handle_client_event;
 pub(crate) use session::maybe_emit_fast_mode_disabled_notice;
+pub(crate) use tool_calls::tool_info_from_tool_call;
+pub(crate) use tool_updates::apply_tool_call_update;
 
 /// Apply the optimistic UI transition after a cancel command has entered the
 /// bridge command queue. This is local input state, not a bridge event.
@@ -576,6 +578,20 @@ fn handle_session_update(
         }
         model::SessionUpdate::ConfigOptionUpdate(config) => {
             handle_config_option_update(app, config);
+        }
+        model::SessionUpdate::ExecutionModeUpdate(mode) => {
+            let requested =
+                matches!(app.turn.pending_command_ack, Some(PendingCommandAck::ExecutionMode));
+            if requested {
+                session::clear_pending_command(app);
+            }
+            crate::app::agent_view::apply_execution_mode(app, mode, requested);
+        }
+        model::SessionUpdate::AgentRunUpdate(run) => {
+            crate::app::agent_view::apply_run_update(app, run);
+        }
+        model::SessionUpdate::AgentWorkerUpdate { task_id, attempt, event } => {
+            crate::app::agent_view::apply_worker_update(app, task_id, attempt, event);
         }
         model::SessionUpdate::UltracodeUpdate { ultracode } => {
             app.session_runtime.ultracode = ultracode;

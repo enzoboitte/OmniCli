@@ -156,6 +156,10 @@ pub struct SessionOptions {
     /// Resume under a new session ID, leaving the original unchanged.
     #[arg(long, global = true)]
     pub fork_session: bool,
+
+    /// Starting execution mode for provider models; does not change saved preferences.
+    #[arg(long = "mode", global = true, value_enum, value_name = "MODE")]
+    pub execution_mode: Option<agent::model::ExecutionMode>,
 }
 
 /// Session names are shown in the terminal, so they go through the one title sanitiser.
@@ -173,6 +177,7 @@ impl Cli {
             || self.session_options.agent.is_some()
             || self.session_options.name.is_some()
             || self.session_options.fork_session
+            || self.session_options.execution_mode.is_some()
             || self.session_config.is_set();
         let conflict = match &self.command {
             Some(Command::Resume { .. }) => {

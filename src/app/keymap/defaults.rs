@@ -78,7 +78,7 @@ fn chat_blocked_default_bindings() -> [KeyBinding; 1] {
     )]
 }
 
-fn chat_control_default_bindings() -> [KeyBinding; 11] {
+fn chat_control_default_bindings() -> [KeyBinding; 12] {
     [
         KeyBinding::default(
             KeyContext::ChatInput,
@@ -115,6 +115,11 @@ fn chat_control_default_bindings() -> [KeyBinding; 11] {
         chat_app_key(KeyCodeSpec::Left, KeyModifiers::SHIFT, AppAction::PreviousMode),
         chat_app_key(KeyCodeSpec::Up, KeyModifiers::SHIFT, AppAction::IncreaseEffort),
         chat_app_key(KeyCodeSpec::Down, KeyModifiers::SHIFT, AppAction::DecreaseEffort),
+        KeyBinding::default(
+            KeyContext::ChatInput,
+            KeySpec::char('t', KeyModifiers::CONTROL),
+            KeyAction::App(AppAction::ToggleExecutionMode),
+        ),
     ]
 }
 

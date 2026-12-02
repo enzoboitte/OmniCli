@@ -11,7 +11,7 @@ pub(super) fn handle_tool_call(app: &mut App, tc: model::ToolCall, source: Trans
     let scope = ToolCallScope::for_tool(&sdk_tool_name, parent_tool_use_id);
     log_tool_call_received(app, &tc, &scope, &sdk_tool_name);
 
-    let tool_info = build_tool_info_from_tool_call(app, tc, sdk_tool_name, &scope);
+    let tool_info = build_tool_info_from_tool_call(&app.cwd_raw, tc, sdk_tool_name, &scope);
     log_command_started(app, &tool_info);
     log_terminal_spawned(app, &tool_info, "initial");
     let (mi, bi, mut changed) = upsert_tool_call_into_assistant_message(app, tool_info, source);
@@ -50,8 +50,17 @@ fn log_tool_call_received(
     );
 }
 
+/// The tool card of a tool call reported outside the main transcript, such as an agent-mode
+/// worker's history.
+pub(crate) fn tool_info_from_tool_call(tc: model::ToolCall, cwd_raw: &str) -> ToolCallInfo {
+    let sdk_tool_name = resolve_sdk_tool_name(tc.kind, tc.meta.as_ref());
+    let scope =
+        ToolCallScope::for_tool(&sdk_tool_name, parent_tool_use_id_from_meta(tc.meta.as_ref()));
+    build_tool_info_from_tool_call(cwd_raw, tc, sdk_tool_name, &scope)
+}
+
 fn build_tool_info_from_tool_call(
-    app: &App,
+    cwd_raw: &str,
     tc: model::ToolCall,
     sdk_tool_name: String,
     scope: &ToolCallScope,
@@ -74,7 +83,7 @@ fn build_tool_info_from_tool_call(
             .filter(|uuid| !uuid.trim().is_empty())
             .into_iter()
             .collect(),
-        title: shorten_tool_title(&tc.title, &app.cwd_raw),
+        title: shorten_tool_title(&tc.title, cwd_raw),
         sdk_tool_name,
         kind: tc.kind,
         raw_input: tc.raw_input,

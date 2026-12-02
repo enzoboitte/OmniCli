@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub(crate) mod activity;
+pub(crate) mod agent_view;
 pub(crate) mod agents;
 pub(crate) mod auth;
 mod btw;
@@ -18,10 +19,10 @@ pub(crate) mod diff_view;
 mod events;
 pub(crate) mod export;
 pub(crate) mod file_index;
-pub(crate) mod github_login;
 mod focus;
 pub(crate) mod footer;
 mod git_context;
+pub(crate) mod github_login;
 mod inline_interactions;
 pub(crate) mod input;
 pub(crate) mod input_atoms;
@@ -83,19 +84,19 @@ pub use service_status_check::start_service_status_check;
 pub use settings::{AppSettings, UpdatePrompt};
 pub(crate) use state::TranscriptUpdateSource;
 pub use state::{
-    ActiveCompaction, App, AppStatus, AutocompleteKind, BlockCache, BtwExchangeBlock, CacheMetrics,
-    ChatMessage, ChatMessageId, ChatRenderState, CompactionState, ComposerRenderState, ExtraUsage,
-    HistoryOutputId, ImageAttachmentBlock, InlinePermission, InlineQuestion, InvalidationLevel,
-    LayoutInvalidation, LiveRegionRenderState, LoginHint, McpState, MessageBlock, MessageBlockId,
-    MessageRole, MessageUsage, ModeInfo, ModeState, NoticeBlock, NoticeDedupKey, PasteSessionState,
-    PendingCommandAck, PostExitAction, RateLimitIncidentKey, RecentSessionInfo, SelectionPoint,
-    SessionPickerState, SessionUsageState, SessionUsageSummary, ShutdownState,
-    SubagentPermissionContext, SystemSeverity, TerminalSize, TerminalSizeChange, TextBlock,
-    TextBlockSpacing, ToolCallInfo, ToolCallScope, TurnNoticeLocation, TurnNoticeRef,
-    UpdatePromptAction, UpdatePromptState, UsageActivitySummary, UsageActivityWindow,
-    UsageBehaviorAttribution, UsageNamedAttribution, UsageSnapshot, UsageSourceKind, UsageState,
-    UsageWindow, UserDialogBlock, WelcomeBlock, hash_text_block_content,
-    hash_welcome_block_content,
+    ActiveCompaction, AgentInspection, App, AppStatus, AutocompleteKind, BlockCache,
+    BtwExchangeBlock, CacheMetrics, ChatMessage, ChatMessageId, ChatRenderState, CompactionState,
+    ComposerRenderState, ExtraUsage, HistoryOutputId, ImageAttachmentBlock, InlinePermission,
+    InlineQuestion, InvalidationLevel, LayoutInvalidation, LiveRegionRenderState, LoginHint,
+    McpState, MessageBlock, MessageBlockId, MessageRole, MessageUsage, ModeInfo, ModeState,
+    NoticeBlock, NoticeDedupKey, PasteSessionState, PendingCommandAck, PostExitAction,
+    RateLimitIncidentKey, RecentSessionInfo, SelectionPoint, SessionPickerState, SessionUsageState,
+    SessionUsageSummary, ShutdownState, SubagentPermissionContext, SystemSeverity, TerminalSize,
+    TerminalSizeChange, TextBlock, TextBlockSpacing, ToolCallInfo, ToolCallScope,
+    TurnNoticeLocation, TurnNoticeRef, UpdatePromptAction, UpdatePromptState, UsageActivitySummary,
+    UsageActivityWindow, UsageBehaviorAttribution, UsageNamedAttribution, UsageSnapshot,
+    UsageSourceKind, UsageState, UsageWindow, UserDialogBlock, WelcomeBlock, WorkerEntry,
+    hash_text_block_content, hash_welcome_block_content,
 };
 pub(crate) use state::{
     BtwRequestState, BtwRequests, PendingUserMessage, PendingUserMessageInsertError,

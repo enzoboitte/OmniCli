@@ -447,6 +447,9 @@ export type SessionUpdate =
   | { type: "available_agents_update"; agents: AvailableAgent[] }
   | { type: "available_models_update"; available_models: AvailableModel[] }
   | { type: "providers_update"; providers: ProviderStatus[] }
+  | { type: "execution_mode_update"; execution_mode: ExecutionMode }
+  | { type: "agent_run_update"; run: AgentRunSnapshot }
+  | { type: "agent_worker_update"; task_id: string; attempt: number; event: AgentWorkerEvent }
   | { type: "mode_state_update"; mode: ModeState }
   | { type: "current_model_update"; current_model: CurrentModel }
   | { type: "config_option_update"; option_id: string; value: Json }
@@ -783,6 +786,8 @@ export interface SessionLaunchSettings {
   fork_session?: boolean;
   /** The saved provider model (`name/model`) a new session opens on without starting Claude. */
   start_model?: string;
+  /** How provider sessions answer prompts: one model with every tool, or the agent orchestrator. */
+  execution_mode?: ExecutionMode;
   /** From here on, the configuration kept for every session of the process. Absolute paths. */
   provider?: ProviderConfig;
   additional_directories?: string[];
@@ -796,6 +801,61 @@ export interface SessionLaunchSettings {
   /** Appended after the runtime guard. */
   append_system_prompt?: string;
 }
+
+export type ExecutionMode = "classic" | "agent";
+
+export type AgentTaskStatus = "pending" | "in_progress" | "validated" | "failed";
+
+export interface AgentTask {
+  id: string;
+  objective: string;
+  /** Ids of the tasks that must be VALIDATED before this one starts. */
+  depends_on: string[];
+  /** The files the task owns; tasks sharing a file never run at the same time. */
+  files: string[];
+  status: AgentTaskStatus;
+  attempts: number;
+  /** The last worker report: actions, verification and diff summary. */
+  report?: string;
+  /** Why the orchestrator rejected the last attempt. */
+  failure?: string;
+}
+
+export type AgentRunPhase = "planning" | "working" | "validating" | "summarizing" | "done" | "failed" | "cancelled";
+
+/** One line of agent-mode activity: the orchestrator's or a running worker's. */
+export interface AgentActivityLine {
+  source: "orchestrator" | "worker";
+  task_id?: string;
+  text: string;
+}
+
+/** The whole agent-mode state of the running or last prompt; each update replaces the previous one. */
+export interface AgentRunSnapshot {
+  phase: AgentRunPhase;
+  tasks: AgentTask[];
+  /** Tasks whose worker is running now. */
+  active_task_ids: string[];
+  /** How many workers may run at once in this run. */
+  max_parallel: number;
+  /** Recent activity of the orchestrator and the running workers; a task's lines go once it is validated or restarted. */
+  activity: AgentActivityLine[];
+  summary?: string;
+  error?: string;
+}
+
+/**
+ * One step of a worker's history, appended in order to its task's transcript: the brief it
+ * received, its reasoning and messages (streamed in chunks of one message id), its tool calls
+ * with their results, and errors of the worker itself.
+ */
+export type AgentWorkerEvent =
+  | { kind: "prompt"; text: string }
+  | { kind: "thinking"; text: string; message_id?: string }
+  | { kind: "text"; text: string; message_id?: string }
+  | { kind: "tool_call"; tool_call: ToolCall }
+  | { kind: "tool_call_update"; tool_call_update: ToolCallUpdate }
+  | { kind: "error"; message: string };
 
 export type ProviderKind =
   | "github-copilot"
@@ -1062,6 +1122,11 @@ export type BridgeCommand =
       command: "set_fast_mode";
       session_id: string;
       enabled: boolean;
+    }
+  | {
+      command: "set_execution_mode";
+      session_id: string;
+      execution_mode: ExecutionMode;
     }
   | {
       command: "generate_session_title";

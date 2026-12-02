@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod agent_run;
 mod catalog;
 mod content;
 mod dialog;
@@ -11,6 +12,7 @@ mod session;
 mod tasks;
 mod tools;
 
+pub use agent_run::*;
 pub use catalog::*;
 pub use content::*;
 pub use dialog::*;

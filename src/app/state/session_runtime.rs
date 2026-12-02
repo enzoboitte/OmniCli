@@ -40,6 +40,14 @@ pub struct SessionRuntimeState {
     /// The active session's title, as the bridge last read it through the
     /// Agent SDK's session API.
     pub session_title: Option<String>,
+    /// How the bridge answers prompts in this session.
+    pub execution_mode: model::ExecutionMode,
+    /// The agent-mode run of the running or last prompt.
+    pub agent_run: Option<model::AgentRunSnapshot>,
+    /// The task inspected in the agent panel; `None` follows the live run.
+    pub agent_selected_task: Option<usize>,
+    /// The history of the run's workers and the one the user inspects.
+    pub agent_workers: Box<super::AgentWorkers>,
 }
 
 impl Default for SessionRuntimeState {
@@ -62,6 +70,10 @@ impl Default for SessionRuntimeState {
             prompt_suggestion: None,
             account_info: None,
             session_title: None,
+            execution_mode: model::ExecutionMode::Classic,
+            agent_run: None,
+            agent_selected_task: None,
+            agent_workers: Box::default(),
         }
     }
 }
@@ -87,6 +99,7 @@ impl SessionRuntimeState {
             self.ultracode = None;
             // The bridge sends a replacement session's own title after it connects.
             self.session_title = None;
+            self.reset_agent_run();
         }
         self.last_resumable_session_id = Some(session_id.clone());
         self.session_id = Some(session_id);
@@ -109,5 +122,14 @@ impl SessionRuntimeState {
         self.fast_mode_state = model::FastModeState::Off;
         self.fast_mode_disabled_reason = None;
         self.session_usage = SessionUsageState::default();
+        self.execution_mode = model::ExecutionMode::Classic;
+        self.reset_agent_run();
+    }
+
+    /// Forget the agent run, its workers' history and the user's place in them.
+    pub(crate) fn reset_agent_run(&mut self) {
+        self.agent_run = None;
+        self.agent_selected_task = None;
+        self.agent_workers = Box::default();
     }
 }

@@ -7,6 +7,7 @@ import type {
   ProviderStatus,
 } from "../types.js";
 import { EFFORT_LEVELS } from "../types.js";
+import type { AgentSessionSpec, AgentTool } from "./orchestrator.js";
 import { asRecordOrNull } from "./shared.js";
 
 /** A model of the catalog: `id` is what the app selects, `sdkId` what the Copilot runtime selects. */
@@ -95,6 +96,11 @@ export interface OpenSessionOptions {
   reasoningEffort?: string;
   /** Answers the model's `ask_user` questions; omitted, the tool is unavailable. */
   onUserInput?: (request: ProviderUserInputRequest) => Promise<ProviderUserInputResponse>;
+  /** Agent mode: tools the bridge defines, the allowlist of the session's tools and its role prompt. */
+  tools?: AgentTool[];
+  availableTools?: string[];
+  systemMessage?: string;
+  hooks?: AgentSessionSpec["hooks"];
 }
 
 export interface ProviderUserInputRequest {
@@ -716,6 +722,10 @@ function createCopilotBackend(): ProviderBackend {
     },
     async openSession(options) {
       const instance = await client(options.copilot?.token);
+      const toolOptions = {
+        ...(options.tools && options.tools.length > 0 ? { definitions: options.tools } : {}),
+        ...(options.availableTools ? { availableTools: options.availableTools } : {}),
+      };
       const session = await instance.createSession({
         model: options.model,
         ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
@@ -724,6 +734,9 @@ function createCopilotBackend(): ProviderBackend {
         ...(options.mcpServers && Object.keys(options.mcpServers).length > 0 ? { mcp: { servers: options.mcpServers } } : {}),
         permissions: { onRequest: async (request: unknown) => options.onPermission(asRecordOrNull(request) ?? {}) },
         events: { streaming: true },
+        ...(Object.keys(toolOptions).length > 0 ? { tools: toolOptions } : {}),
+        ...(options.systemMessage ? { systemMessage: { mode: "append", content: options.systemMessage } } : {}),
+        ...(options.hooks && (options.hooks.onPreToolUse || options.hooks.onPostToolUse) ? { hooks: { handlers: options.hooks } } : {}),
         ...(options.onUserInput
           ? {
               interaction: {

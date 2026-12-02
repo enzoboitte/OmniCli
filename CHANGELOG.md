@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.17.0] - 2026-12-02 [Changes][v0.17.0]
+
+### Features
+
+- **Execution modes**: Add `classic` and `agent` execution modes, selectable with `--mode`, `/mode`, `Ctrl+T` and a saved default.
+- **Agent orchestrator**: Plan requests as a Todo of micro-tasks with a read-only orchestrator, run isolated workers in parallel along `depends_on` prerequisites up to `agentMode.maxParallelAgents` (default `3`, editable in `/config`), validate each task and finish with a tool-free summary.
+- **Agent view**: Show a split view with the live Todo, dependencies, `[Running N/M]` workers, worker activity and the final summary, plus an `[Agent] Tasks: X/Y` footer.
+- **Worker inspection**: Open a worker's full history (brief, reasoning, tool calls and results, messages, attempts) with `Enter` in a read-only view closed by `Esc` or `q`.
+
 ## [0.16.4] - 2026-11-30 [Changes][v0.16.4]
 
 ### Features
@@ -1057,6 +1066,7 @@ Performance optimization was a major release theme across recent commits:
   - `PromptResponse.usage` is `None`
 - Session resume (`--resume`) is blocked on an upstream adapter release that contains a Windows path encoding fix
 
+[v0.17.0]: https://github.com/enzoboitte/OmniCli/compare/v0.16.4...v0.17.0
 [v0.16.4]: https://github.com/srothgan/claude-code-rust/compare/v0.16.3...v0.16.4
 [v0.16.3]: https://github.com/srothgan/claude-code-rust/compare/v0.16.2...v0.16.3
 [v0.16.2]: https://github.com/srothgan/claude-code-rust/compare/v0.16.1...v0.16.2

@@ -56,8 +56,9 @@ In a transcript, `Up` and `Down` scroll, `Page Up` and `Page Down` scroll by a p
 | `Tab` | Focus prompts or accept suggestions. |
 | `Shift+Tab`, `Shift+Right` | Switch to the next permission mode, wrapping after the last. |
 | `Shift+Left` | Switch to the previous permission mode, wrapping before the first. |
+| `Ctrl+T` | Toggle the execution mode between `classic` and `agent` when the turn is idle. |
 | `Shift+Up`, `Shift+Down` | Raise or lower effort to the next level the current model supports, stopping at the highest and lowest level. |
-| `Up` | Move up through text, or recall the latest user message when the input is empty. |
+| `Up` | Move up through text, or recall the latest user message when the input is empty. In agent mode with a Todo, `Up` and `Down` on an empty input select a task to inspect instead, and `Enter` opens that task's worker history (read-only: `Up`/`Down`/`Page Up`/`Page Down` scroll, `Left`/`Right` change task, `Esc` or `q` close). |
 | `Left` | Move left through text, or open `/agents` when the input is empty. |
 | `Down`, `Right` | Move through text. |
 | `Home`, `End` | Move to line start or line end. |

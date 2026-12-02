@@ -184,7 +184,7 @@ pub(crate) fn build_btw_status_rows(app: &App, width: u16) -> Vec<Line<'static>>
         .collect()
 }
 
-fn fit_status_text(text: &str, max_width: usize) -> String {
+pub(super) fn fit_status_text(text: &str, max_width: usize) -> String {
     if UnicodeWidthStr::width(text) <= max_width {
         return text.to_owned();
     }
@@ -251,6 +251,24 @@ pub(crate) fn blocked_input_lines(
             "Shutting down... Press Ctrl+C again to force exit.",
             Style::default().fg(theme::DIM),
         ))],
+        ComposerBlockReason::AgentInspection => {
+            let task_id = app
+                .session_runtime
+                .agent_workers
+                .inspection
+                .as_ref()
+                .map_or("", |inspection| inspection.task_id.as_str());
+            vec![Line::from(vec![
+                Span::styled(
+                    format!("Inspecting worker {task_id} (read-only)"),
+                    Style::default().fg(theme::AGENT_ACCENT),
+                ),
+                Span::styled(
+                    " \u{b7} Esc/q back \u{b7} \u{2191}\u{2193} PgUp/PgDn scroll \u{b7} \u{2190}\u{2192} other task",
+                    Style::default().fg(theme::DIM),
+                ),
+            ])]
+        }
     };
     Some(rows)
 }

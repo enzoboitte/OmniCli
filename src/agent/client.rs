@@ -703,6 +703,17 @@ impl AgentConnection {
         })
     }
 
+    pub fn set_execution_mode(
+        &self,
+        session_id: String,
+        execution_mode: crate::agent::model::ExecutionMode,
+    ) -> anyhow::Result<()> {
+        self.send(CommandEnvelope {
+            request_id: None,
+            command: BridgeCommand::SetExecutionMode { session_id, execution_mode },
+        })
+    }
+
     pub fn generate_session_title(
         &self,
         session_id: String,

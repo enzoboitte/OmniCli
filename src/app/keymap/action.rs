@@ -22,6 +22,7 @@ pub enum AppAction {
     PreviousMode,
     IncreaseEffort,
     DecreaseEffort,
+    ToggleExecutionMode,
     ScrollChatUp,
     ScrollChatDown,
     FollowChat,

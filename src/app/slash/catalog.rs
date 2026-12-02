@@ -293,9 +293,10 @@ pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
     AppSlashCommandSpec {
         command: AppSlashCommand::Mode,
         name: "/mode",
-        usage: "Usage: /mode <id>",
-        short_description: "Set session mode",
-        long_description: "Switch to one of the modes advertised by the active session.",
+        usage: "Usage: /mode <classic|agent|id>",
+        short_description: "Set execution or session mode",
+        long_description: "Switch provider sessions between classic and agent execution, \
+                           or to one of the modes advertised by the active session.",
         args: NO_ARGS,
     },
     AppSlashCommandSpec {

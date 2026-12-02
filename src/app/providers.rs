@@ -82,6 +82,9 @@ struct StoreDocument {
     /// The last model chosen with `/model`, restored when a session starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_model: Option<String>,
+    /// The execution mode chosen with `/mode` or the toggle key, applied when a session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_mode: Option<crate::agent::model::ExecutionMode>,
 }
 
 /// The store sits next to the app settings file.
@@ -128,6 +131,24 @@ pub fn set_last_model(store: Option<&Path>, model: &str) -> Result<(), String> {
         return Ok(());
     }
     document.last_model = Some(model.to_owned());
+    write_document(path, &document)
+}
+
+#[must_use]
+pub fn default_execution_mode(store: Option<&Path>) -> Option<crate::agent::model::ExecutionMode> {
+    store.and_then(|path| load_document(path).execution_mode)
+}
+
+pub fn set_default_execution_mode(
+    store: Option<&Path>,
+    mode: crate::agent::model::ExecutionMode,
+) -> Result<(), String> {
+    let path = store.ok_or("no configuration directory is available")?;
+    let mut document = load_document(path);
+    if document.execution_mode == Some(mode) {
+        return Ok(());
+    }
+    document.execution_mode = Some(mode);
     write_document(path, &document)
 }
 

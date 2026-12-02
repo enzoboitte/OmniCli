@@ -474,7 +474,41 @@ fn handle_mode_submit(app: &mut App, args: &[&str]) -> bool {
     let [requested_mode_arg] = args else {
         unreachable!("validated /mode arguments must contain one value");
     };
+    if let Some(execution_mode) = crate::agent::model::ExecutionMode::parse(requested_mode_arg) {
+        return request_execution_mode(app, execution_mode);
+    }
     request_mode_change(app, requested_mode_arg)
+}
+
+/// Switch between classic and agent execution; the bridge confirms, and the choice is saved.
+pub(crate) fn request_execution_mode(
+    app: &mut App,
+    execution_mode: crate::agent::model::ExecutionMode,
+) -> bool {
+    let Some((conn, sid)) = require_active_session(
+        app,
+        "Cannot switch execution mode: not connected yet.",
+        "Cannot switch execution mode: no active session.",
+    ) else {
+        return true;
+    };
+    if !matches!(app.status, AppStatus::Thinking | AppStatus::Running) {
+        let label = format!("Switching to {} mode...", execution_mode.as_str());
+        set_command_pending(app, Some(&label), Some(crate::app::PendingCommandAck::ExecutionMode));
+    }
+    let tx = app.event_tx.clone();
+    let session_id = sid.to_string();
+    tokio::task::spawn_local(async move {
+        if let Err(e) = conn.set_execution_mode(session_id.clone(), execution_mode) {
+            let _ = tx
+                .send(ClientEvent::SlashCommandError {
+                    session_id: Some(session_id),
+                    message: format!("Failed to switch execution mode: {e}"),
+                })
+                .await;
+        }
+    });
+    true
 }
 
 // TODO: evaluate moving the mode and effort request paths into a session-controls

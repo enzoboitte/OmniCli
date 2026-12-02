@@ -6,6 +6,7 @@ use super::{
     APP_SLASH_COMMANDS, AppSlashCommand, CompletionRequest, SlashCandidate, SlashCommandToken,
     SlashContext, SlashDetection, SlashState, SubmissionClass, command_spec, normalize_slash_name,
 };
+use crate::agent::model::ExecutionMode;
 use crate::app::App;
 use crate::app::dialog::DialogState;
 
@@ -346,21 +347,15 @@ pub(super) fn argument_candidates(
                 Vec::new()
             }
         }
-        "/mode" => app
-            .session_runtime
-            .mode
-            .as_ref()
-            .map(|mode| {
-                mode.available_modes
-                    .iter()
-                    .map(|entry| SlashCandidate {
-                        insert_value: entry.id.clone(),
-                        primary: entry.name.clone(),
-                        secondary: Some(entry.id.clone()),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        "/mode" => execution_mode_candidates()
+            .chain(app.session_runtime.mode.iter().flat_map(|mode| {
+                mode.available_modes.iter().map(|entry| SlashCandidate {
+                    insert_value: entry.id.clone(),
+                    primary: entry.name.clone(),
+                    secondary: Some(entry.id.clone()),
+                })
+            }))
+            .collect(),
         "/model" => app
             .sdk_inventory
             .available_models
@@ -504,4 +499,14 @@ pub(super) fn build_slash_state(
 pub fn is_supported_command(app: &App, command_name: &str) -> bool {
     command_spec(command_name).is_some()
         || advertised_commands(app).iter().any(|c| c == command_name)
+}
+
+fn execution_mode_candidates() -> impl Iterator<Item = SlashCandidate> {
+    [(ExecutionMode::Classic, "Classic"), (ExecutionMode::Agent, "Agent")].into_iter().map(
+        |(mode, label)| SlashCandidate {
+            insert_value: mode.as_str().to_owned(),
+            primary: label.to_owned(),
+            secondary: Some(mode.as_str().to_owned()),
+        },
+    )
 }

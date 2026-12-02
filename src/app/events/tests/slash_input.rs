@@ -988,3 +988,164 @@ async fn dismissed_effort_help_stays_closed_until_explicit_completion_after_mode
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn execution_mode_switches_from_slash_and_shortcut_and_saves_only_confirmed_requests() {
+    use model::ExecutionMode::{Agent, Classic};
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let home = tempfile::tempdir().expect("config dir");
+            let (mut app, mut rx) = app_with_bridge_connection();
+            app.global_settings_path = Some(home.path().join("settings.json"));
+            let store = crate::app::providers::store_path(app.global_settings_path.as_deref());
+            let saved = || crate::app::providers::default_execution_mode(store.as_deref());
+
+            draft(&mut app, "/mode agent");
+            enter(&mut app);
+            assert!(matches!(
+                received(&mut rx).await,
+                BridgeCommand::SetExecutionMode { session_id, execution_mode: Agent }
+                    if session_id == "test-session"
+            ));
+            assert_eq!(app.status, AppStatus::CommandPending);
+            assert_eq!(saved(), None);
+            handle_client_event(
+                &mut app,
+                session_update(model::SessionUpdate::ExecutionModeUpdate(Agent)),
+            );
+            assert_eq!(app.status, AppStatus::Ready);
+            assert_eq!(app.session_runtime.execution_mode, Agent);
+            assert_eq!(saved(), Some(Agent));
+
+            // A bridge-initiated change, such as switching to a Claude model, keeps the default.
+            handle_client_event(
+                &mut app,
+                session_update(model::SessionUpdate::ExecutionModeUpdate(Classic)),
+            );
+            assert_eq!(saved(), Some(Agent));
+
+            handle_terminal_event(
+                &mut app,
+                Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            );
+            assert!(matches!(
+                received(&mut rx).await,
+                BridgeCommand::SetExecutionMode { execution_mode: Agent, .. }
+            ));
+        })
+        .await;
+}
+
+#[test]
+fn arrows_inspect_agent_tasks_only_from_an_empty_prompt() {
+    let (mut app, _rx) = app_with_bridge_connection();
+    app.session_runtime.execution_mode = model::ExecutionMode::Agent;
+    let task = |id: &str| model::AgentTask {
+        id: id.to_owned(),
+        objective: id.to_owned(),
+        depends_on: Vec::new(),
+        files: Vec::new(),
+        status: model::AgentTaskStatus::Validated,
+        attempts: 1,
+        report: Some(format!("report {id}")),
+        failure: None,
+    };
+    handle_client_event(
+        &mut app,
+        session_update(model::SessionUpdate::AgentRunUpdate(model::AgentRunSnapshot {
+            phase: model::AgentRunPhase::Done,
+            tasks: vec![task("t1"), task("t2")],
+            active_task_ids: Vec::new(),
+            max_parallel: 3,
+            activity: Vec::new(),
+            summary: Some("done".to_owned()),
+            error: None,
+        })),
+    );
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.session_runtime.agent_selected_task, Some(1));
+    assert!(app.input.is_empty());
+
+    draft(&mut app, "draft");
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.session_runtime.agent_selected_task, Some(1));
+    assert_eq!(app.input.text(), "draft");
+}
+
+#[test]
+fn enter_opens_a_read_only_worker_inspection_that_esc_and_q_close() {
+    let (mut app, mut rx) = app_with_bridge_connection();
+    app.session_runtime.execution_mode = model::ExecutionMode::Agent;
+    let task = |id: &str| model::AgentTask {
+        id: id.to_owned(),
+        objective: id.to_owned(),
+        depends_on: Vec::new(),
+        files: Vec::new(),
+        status: model::AgentTaskStatus::InProgress,
+        attempts: 1,
+        report: None,
+        failure: None,
+    };
+    handle_client_event(
+        &mut app,
+        session_update(model::SessionUpdate::AgentRunUpdate(model::AgentRunSnapshot {
+            phase: model::AgentRunPhase::Working,
+            tasks: vec![task("t1"), task("t2")],
+            active_task_ids: vec!["t1".to_owned(), "t2".to_owned()],
+            max_parallel: 3,
+            activity: Vec::new(),
+            summary: None,
+            error: None,
+        })),
+    );
+    handle_client_event(
+        &mut app,
+        session_update(model::SessionUpdate::AgentWorkerUpdate {
+            task_id: "t1".to_owned(),
+            attempt: 1,
+            event: model::AgentWorkerEvent::Text { text: "working".to_owned(), message_id: None },
+        }),
+    );
+    let inspected = |app: &App| {
+        app.session_runtime.agent_workers.inspection.as_ref().map(|i| i.task_id.clone())
+    };
+
+    key(&mut app, KeyCode::Down);
+    enter(&mut app);
+    assert_eq!(inspected(&app).as_deref(), Some("t1"));
+    assert_eq!(
+        app.composer_access().blocked_reason(),
+        Some(crate::app::ComposerBlockReason::AgentInspection)
+    );
+    let hint = crate::ui::input_rows::blocked_input_lines(
+        &app,
+        crate::app::ComposerBlockReason::AgentInspection,
+        100,
+    )
+    .expect("inspection hint");
+    assert!(hint[0].to_string().starts_with("Inspecting worker t1"));
+
+    key(&mut app, KeyCode::Char('x'));
+    enter(&mut app);
+    assert!(app.input.is_empty(), "the inspection takes no input");
+    assert!(commands(&mut rx).is_empty(), "nothing is sent to the inspected worker");
+
+    key(&mut app, KeyCode::Right);
+    assert_eq!(inspected(&app).as_deref(), Some("t2"));
+    assert_eq!(app.session_runtime.agent_selected_task, Some(1), "the selection follows");
+
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(inspected(&app), None);
+    assert!(app.composer_access().can_edit());
+    assert_eq!(app.session_runtime.agent_selected_task, Some(1), "the selection stays");
+
+    enter(&mut app);
+    assert_eq!(inspected(&app).as_deref(), Some("t2"));
+    key(&mut app, KeyCode::Char('q'));
+    assert_eq!(inspected(&app), None);
+    assert!(app.input.is_empty(), "q closes without typing");
+
+    draft(&mut app, "next goal");
+    enter(&mut app);
+    assert_eq!(inspected(&app), None, "Enter submits a typed prompt");
+}

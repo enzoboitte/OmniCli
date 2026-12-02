@@ -148,6 +148,7 @@ function commandSessionId(command: BridgeCommand): string | undefined {
     case "inspect_settings":
     case "mutate_setting":
     case "set_fast_mode":
+    case "set_execution_mode":
     case "generate_session_title":
     case "rename_session":
     case "permission_response":
@@ -204,6 +205,7 @@ function commandToolCallId(command: BridgeCommand): string | undefined {
     case "inspect_settings":
     case "mutate_setting":
     case "set_fast_mode":
+    case "set_execution_mode":
     case "generate_session_title":
     case "rename_session":
     case "new_session":

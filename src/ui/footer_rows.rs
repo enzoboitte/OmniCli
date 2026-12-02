@@ -133,6 +133,7 @@ fn format_field(app: &App, id: FooterFieldId) -> FooterItem {
             .ultracode
             .filter(|state| state.effective())
             .map(|_| ("[Ultracode]".to_owned(), theme::ULTRACODE_ACCENT)),
+        FooterFieldId::AgentMode => agent_mode_badge(app),
         FooterFieldId::FastMode => {
             let (text, color) = fast_mode_badge(app.session_runtime.fast_mode_state);
             Some((format!("[{text}]"), color))
@@ -152,6 +153,18 @@ fn format_field(app: &App, id: FooterFieldId) -> FooterItem {
             .context_usage_percent
             .map(|used| (format!("Context: {}%", 100_u8.saturating_sub(used)), gray)),
     }
+}
+
+fn agent_mode_badge(app: &App) -> FooterItem {
+    if app.session_runtime.execution_mode != model::ExecutionMode::Agent {
+        return None;
+    }
+    let text =
+        app.session_runtime.agent_run.as_ref().filter(|run| !run.tasks.is_empty()).map_or_else(
+            || "[Agent]".to_owned(),
+            |run| format!("[Agent] Tasks: {}/{}", run.validated_count(), run.tasks.len()),
+        );
+    Some((text, theme::AGENT_ACCENT))
 }
 
 fn footer_notice(app: &App) -> FooterItem {
@@ -408,6 +421,43 @@ mod tests {
             assert!(text.contains(expected), "{text}");
             assert!(!text.contains(hidden), "{text}");
         }
+    }
+
+    #[test]
+    fn agent_badge_counts_validated_tasks_only_in_agent_mode() {
+        let mut app = app_with_mode();
+        let layout = FooterLayout::from_saved(Some(&serde_json::json!([
+            {"id":"agentMode","visible":true,"side":"left"}
+        ])))
+        .expect("layout");
+        assert!(!line_text(&serialize_footer(&app, &layout, 80)).contains("[Agent]"));
+
+        app.session_runtime.execution_mode = model::ExecutionMode::Agent;
+        assert!(line_text(&serialize_footer(&app, &layout, 80)).contains("[Agent]"));
+        let task = |id: &str, status| model::AgentTask {
+            id: id.to_owned(),
+            objective: id.to_owned(),
+            depends_on: Vec::new(),
+            files: Vec::new(),
+            status,
+            attempts: 1,
+            report: None,
+            failure: None,
+        };
+        app.session_runtime.agent_run = Some(model::AgentRunSnapshot {
+            phase: model::AgentRunPhase::Working,
+            tasks: vec![
+                task("a", model::AgentTaskStatus::Validated),
+                task("b", model::AgentTaskStatus::InProgress),
+                task("c", model::AgentTaskStatus::Failed),
+            ],
+            active_task_ids: vec!["b".to_owned()],
+            max_parallel: 3,
+            activity: Vec::new(),
+            summary: None,
+            error: None,
+        });
+        assert!(line_text(&serialize_footer(&app, &layout, 80)).contains("[Agent] Tasks: 1/3"));
     }
 
     #[test]

@@ -105,7 +105,7 @@ Without `--provider`, a Claude session also reaches every connected AI provider.
 
 Typing `/` at any step of the `/providers` menu cancels it. The mouse wheel scrolls the conversation inside the app; the prompt stays in place.
 
-Saved providers (without secrets) live in `providers.json` next to the app settings. The GitHub account logged in with `copilot login`, `OPENAI_API_KEY` and a local Ollama server are detected automatically. A provider in error stays listed in `/providers` with its message. Switching models is refused while a provider turn is running.
+Saved providers (without secrets) live in `providers.json` next to the app settings. The GitHub account logged in with `copilot login`, `OPENAI_API_KEY` and a local Ollama server are detected automatically. A provider in error stays listed in `/providers` with its message. Switching models is refused while a provider turn is running. The default execution mode chosen with `/mode classic|agent` or `Ctrl+T` is saved in the same file as `execution_mode`.
 
 Alternatively, run a whole session on one provider with `--provider`:
 
@@ -123,6 +123,8 @@ omnicli --provider github-copilot
 `--provider-model` is the model name accepted by the selected provider. For LibreChat's Agents API, it must be an accessible **agent ID**, not a model name such as `gpt-4o`; list available IDs with `GET <BASE_URL>/models`; an inaccessible ID fails at startup with the list of accessible agents. The base URL is the Agents API root (ending in `/api/agents/v1`), and the bridge calls its OpenAI-compatible Responses route, which keeps tool calls working. OpenAI also uses the Responses API; Ollama and llama.cpp use Chat Completions. LibreChat authenticates with `Authorization: Bearer ...`; put the key in the environment variable named by `--provider-api-key-env`, never on the command line. OpenAI defaults to `OPENAI_API_KEY`; LibreChat defaults to `LIBRECHAT_API_KEY`.
 
 The local providers do not use API keys. `--provider-base-url` is required for llama.cpp and LibreChat; Ollama uses its local OpenAI-compatible endpoint by default. `--copilot-account <LOGIN>` selects one of several GitHub accounts: the token comes from `OMNICLI_GITHUB_TOKEN_<LOGIN>` (login upper-cased, `-` replaced by `_`), otherwise from `gh auth token --user <LOGIN>`. Without it, Copilot uses the existing Copilot CLI login (`copilot login`). Non-Claude providers run through the GitHub Copilot SDK runtime: tools, file edits and shell commands ask for permission like Claude sessions, unless `--permission-mode bypassPermissions` is set. Their turns are saved under `~/.claude/omnicli/transcripts/` (or `$CLAUDE_CONFIG_DIR`), so resuming a session shows them again among the Claude turns and gives them back to the models as context; settings management and rewind stay Claude-only. These flags apply to sessions started by this process, including `/new`. `--model` cannot be combined with `--provider`; use `--provider-model` instead.
+
+`--mode agent` selects the orchestrator execution mode for non-Claude providers (see [`/mode`](commands.md#execution-modes)). It applies to every session this process starts and overrides the saved default without writing it. Claude sessions always run in `classic` mode.
 
 ### Features with provider models
 
@@ -162,6 +164,7 @@ Use `-h` or `--help` for help and `-V` or `--version` for the installed version.
 | `--effort <LEVEL>` | Set the initial session effort; availability depends on the model. |
 | `--permission-mode <MODE>` | Set the initial session permission mode without changing saved preferences. |
 | `--agent <NAME>` | Select the main-thread agent for the initial session. |
+| `--mode <MODE>` | Start sessions in `classic` or `agent` execution mode without changing the saved default. |
 | `-n, --name <TEXT>` | Name a new session, or rename the session being resumed. |
 | `--fork-session` | Resume under a new session ID, leaving the original unchanged. |
 | `--provider <PROVIDER>` | Select `github-copilot`, `openai`, `ollama`, `llama-cpp`, or `librechat`; Claude is the default. |

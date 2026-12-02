@@ -288,6 +288,18 @@ pub enum ToolCallContent {
     },
 }
 
+/// One step of an agent-mode worker's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentWorkerEvent {
+    Prompt { text: String },
+    Thinking { text: String, message_id: Option<String> },
+    Text { text: String, message_id: Option<String> },
+    ToolCall { tool_call: ToolCall },
+    ToolCallUpdate { tool_call_update: ToolCallUpdate },
+    Error { message: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentMessageRole {
@@ -367,6 +379,17 @@ pub enum SessionUpdate {
     },
     ProvidersUpdate {
         providers: Vec<super::model::ProviderStatus>,
+    },
+    ExecutionModeUpdate {
+        execution_mode: super::model::ExecutionMode,
+    },
+    AgentRunUpdate {
+        run: super::model::AgentRunSnapshot,
+    },
+    AgentWorkerUpdate {
+        task_id: String,
+        attempt: u32,
+        event: AgentWorkerEvent,
     },
     ModeStateUpdate {
         mode: ModeState,

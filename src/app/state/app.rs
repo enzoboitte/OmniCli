@@ -134,14 +134,18 @@ impl App {
         if self.shutdown_requested() {
             return ComposerAccess::Blocked(ComposerBlockReason::Shutdown);
         }
-        match self.status {
+        let access = match self.status {
             AppStatus::Connecting => ComposerAccess::DraftOnly,
             AppStatus::CommandPending => {
                 ComposerAccess::Blocked(ComposerBlockReason::CommandPending)
             }
             AppStatus::Error => ComposerAccess::Blocked(ComposerBlockReason::Error),
             AppStatus::Ready | AppStatus::Thinking | AppStatus::Running => ComposerAccess::Active,
+        };
+        if access.can_edit() && self.session_runtime.agent_workers.inspection.is_some() {
+            return ComposerAccess::Blocked(ComposerBlockReason::AgentInspection);
         }
+        access
     }
 
     /// Label of the in-flight command shown to the user. Silent commands (no label) keep

@@ -6,6 +6,7 @@ use ratatui::style::Color;
 pub const RUST_ORANGE: Color = Color::Rgb(244, 118, 0);
 pub const BTW_ACCENT: Color = Color::LightCyan;
 pub const ULTRACODE_ACCENT: Color = Color::Rgb(180, 140, 255);
+pub const AGENT_ACCENT: Color = Color::Rgb(94, 234, 212);
 
 // UI chrome
 pub const DIM: Color = Color::DarkGray;

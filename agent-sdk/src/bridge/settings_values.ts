@@ -5,6 +5,7 @@ import path from "node:path";
 import { HOOK_EVENTS, resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { Json, SettingDescriptor, SettingsEditorSchema } from "../types.js";
 import { isAppSetting } from "./settings_catalog.js";
+import { MAX_PARALLEL_AGENTS_SETTING, maxParallelAgentsError } from "./agent_settings.js";
 
 // Project only fields the editor owns for isolated native validation. Persist the
 // original value: extra object fields must not be stripped from the user's file.
@@ -55,7 +56,10 @@ export async function validateSettingValue(setting: SettingDescriptor, value: Js
   }
   if (!setting.allows_custom && !setting.options.includes(value)) throw new Error("Choose one of the available options.");
   if (typeof value === "string" && value.length === 0) throw new Error("Use reset to remove the saved value instead of storing an empty value.");
-  if (setting.kind === "number" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 65535)) {
+  if (setting.id === MAX_PARALLEL_AGENTS_SETTING) {
+    const error = maxParallelAgentsError(value);
+    if (error) throw new Error(error);
+  } else if (setting.kind === "number" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 65535)) {
     throw new Error("Enter a whole TCP port from 1 to 65535.");
   }
   if (setting.id === "hooks" && typeof value === "object" && value !== null) {

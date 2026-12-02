@@ -297,6 +297,13 @@ pub enum SessionUpdate {
     AvailableAgentsUpdate(AvailableAgentsUpdate),
     AvailableModelsUpdate(Vec<super::AvailableModel>),
     ProvidersUpdate(Vec<super::ProviderStatus>),
+    ExecutionModeUpdate(super::ExecutionMode),
+    AgentRunUpdate(super::AgentRunSnapshot),
+    AgentWorkerUpdate {
+        task_id: String,
+        attempt: u32,
+        event: super::AgentWorkerEvent,
+    },
     ModeStateUpdate(crate::app::ModeState),
     CurrentModelUpdate(CurrentModelUpdate),
     ConfigOptionUpdate(ConfigOptionUpdate),

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod agent_workers;
 pub mod block_cache;
 mod btw;
 pub mod cache_metrics;
@@ -27,6 +28,7 @@ mod turn_notices;
 mod welcome;
 
 // Re-export all public types so external `use crate::app::state::X` paths still work.
+pub use agent_workers::{AgentInspection, AgentWorkers, WorkerEntry};
 pub use app::App;
 pub use autocomplete::AutocompleteKind;
 pub use block_cache::BlockCache;

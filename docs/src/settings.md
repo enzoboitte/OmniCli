@@ -99,6 +99,7 @@ These settings are User only: Disable filesystem isolation, Strict domain allowl
 
 | Setting | Key | Notes |
 | --- | --- | --- |
+| Agent mode: parallel workers | `agentMode.maxParallelAgents` | Workers an agent-mode run executes at once, 1 to 8. Default: 3. Read when each agent run starts. |
 | Dynamic workflows | `enableWorkflows` | Availability depends on the account. |
 | Workflow keyword trigger | `workflowKeywordTriggerEnabled` | Allows keyword-triggered workflows. |
 | Workflow size | `workflowSizeGuideline` | An advisory agent count: Small aims below 5, Medium below 10, Large below 50. Unrestricted gives no guideline. |
@@ -137,11 +138,11 @@ The first five are Claude settings and can be saved at User, Project or Local sc
 
 For the editing procedure and keys, see [Customize the footer](configure.md#customize-the-footer).
 
-Permission mode, model, effort, Ultracode, fast mode, running subagents, working directory, Git branch and context remaining are independent fields. Hiding the model does not hide effort or Ultracode; hiding the directory does not hide the branch. Fields appear only when their session data applies: effort requires a model that supports it, Ultracode requires verified effective state, running subagents requires at least one non-ambient subagent of the current session still running (one count per task across resumes, including stopping requests; see [`/agents`](commands.md#app-owned-commands)), and branch requires a Git branch.
+Permission mode, model, effort, Ultracode, fast mode, running subagents, working directory, Git branch and context remaining are independent fields. Hiding the model does not hide effort or Ultracode; hiding the directory does not hide the branch. Fields appear only when their session data applies: effort requires a model that supports it, Ultracode requires verified effective state, running subagents requires at least one non-ambient subagent of the current session still running (one count per task across resumes, including stopping requests; see [`/agents`](commands.md#app-owned-commands)), branch requires a Git branch, and the agent-mode badge requires the `agent` execution mode.
 
 Permission and startup MCP-authentication notices remain at the far right and take priority over configured fields. On narrow terminals, paths and branches shorten first, then later fields are omitted, with the left group preceding the right group for overflow priority. The footer never wraps.
 
-The layout is a user-level app preference saved as the `presentation.footer` array in the app-preferences file described under [Where settings are saved](#where-settings-are-saved). Each entry has an `id`, a `visible` boolean, a `side` of `left` or `right`, and an optional `color`; array order determines reading order within each group. The field IDs are `permissionMode`, `model`, `effort`, `ultracode`, `fastMode`, `runningSubagents`, `directory`, `gitBranch` and `contextRemaining`. Omitted fields remain available in the dialog but are hidden. An empty array hides all optional fields. Removing the setting restores the built-in layout.
+The layout is a user-level app preference saved as the `presentation.footer` array in the app-preferences file described under [Where settings are saved](#where-settings-are-saved). Each entry has an `id`, a `visible` boolean, a `side` of `left` or `right`, and an optional `color`; array order determines reading order within each group. The field IDs are `permissionMode`, `model`, `effort`, `ultracode`, `fastMode`, `runningSubagents`, `directory`, `gitBranch`, `contextRemaining` and `agentMode`. Omitted fields remain available in the dialog but are hidden. An empty array hides all optional fields. Removing the setting restores the built-in layout.
 
 For example, `{ "id": "model", "visible": true, "side": "left", "color": "cyan" }` sets the model color. Omitting `color` keeps its existing appearance. The palette IDs are `red`, `orange`, `amber`, `yellow`, `lime`, `green`, `emerald`, `teal`, `cyan`, `sky`, `blue`, `indigo`, `violet`, `purple`, `fuchsia`, `pink`, `rose`, `white`, `gray`, and `slate`.
 

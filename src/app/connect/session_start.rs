@@ -41,7 +41,7 @@ pub(crate) fn session_launch_settings_for_reason(
     reason: SessionStartReason,
 ) -> SessionLaunchSettings {
     let config = Box::new(app.startup.session_config().clone());
-    match reason {
+    let mut settings = match reason {
         SessionStartReason::Logout => SessionLaunchSettings { config, ..Default::default() },
         SessionStartReason::Startup
         | SessionStartReason::NewSession
@@ -59,10 +59,17 @@ pub(crate) fn session_launch_settings_for_reason(
                 name: options.and_then(|options| options.name.clone()),
                 fork_session: options.is_some_and(|options| options.fork_session),
                 start_model: None,
+                execution_mode: options.and_then(|options| options.execution_mode),
                 config,
             }
         }
+    };
+    if settings.execution_mode.is_none() {
+        settings.execution_mode = crate::app::providers::default_execution_mode(
+            crate::app::slash::provider_commands::store(app).as_deref(),
+        );
     }
+    settings
 }
 
 fn log_session_request(

@@ -1,5 +1,6 @@
 import { HOOK_EVENTS } from "@anthropic-ai/claude-agent-sdk";
 import type { SettingDescriptor, SettingsCategory, SettingsEditorSchema as Schema } from "../types.js";
+import { MAX_PARALLEL_AGENTS_SETTING } from "./agent_settings.js";
 
 export const SETTINGS_CATEGORIES: SettingsCategory[] = [
   { id: "general", label: "General", short_label: "General" },
@@ -99,6 +100,7 @@ const CATEGORY_SETTINGS: Record<string, string[]> = {
     "enableWorkflows",
     "workflowKeywordTriggerEnabled",
     "workflowSizeGuideline",
+    MAX_PARALLEL_AGENTS_SETTING,
     "worktree.baseRef",
     "worktree.symlinkDirectories",
     "worktree.sparsePaths",

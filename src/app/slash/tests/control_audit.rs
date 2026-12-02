@@ -103,6 +103,8 @@ async fn follow_acknowledged_mode(app: &mut App, commands: &mut CommandReceiver)
     assert_eq!(
         choices,
         std::collections::BTreeMap::from([
+            ("classic", "Classic"),
+            ("agent", "Agent"),
             ("plan", "Confirmed planning"),
             ("acceptEdits", "New editing choice")
         ])

@@ -153,6 +153,19 @@ pub(super) fn map_session_update(update: types::SessionUpdate) -> Option<model::
         types::SessionUpdate::ProvidersUpdate { providers } => {
             Some(model::SessionUpdate::ProvidersUpdate(providers))
         }
+        types::SessionUpdate::ExecutionModeUpdate { execution_mode } => {
+            Some(model::SessionUpdate::ExecutionModeUpdate(execution_mode))
+        }
+        types::SessionUpdate::AgentRunUpdate { run } => {
+            Some(model::SessionUpdate::AgentRunUpdate(run))
+        }
+        types::SessionUpdate::AgentWorkerUpdate { task_id, attempt, event } => {
+            Some(model::SessionUpdate::AgentWorkerUpdate {
+                task_id,
+                attempt,
+                event: convert_agent_worker_event(event),
+            })
+        }
         types::SessionUpdate::ModeStateUpdate { mode } => {
             Some(model::SessionUpdate::ModeStateUpdate(convert_mode_state(mode)))
         }
@@ -379,6 +392,27 @@ pub(super) fn convert_content_block(content: types::ContentBlock) -> Option<mode
             }
             Some(model::ContentBlock::Image(model::ImageContent::new(image_data, mime)))
         }
+    }
+}
+
+fn convert_agent_worker_event(event: types::AgentWorkerEvent) -> model::AgentWorkerEvent {
+    match event {
+        types::AgentWorkerEvent::Prompt { text } => model::AgentWorkerEvent::Prompt(text),
+        types::AgentWorkerEvent::Thinking { text, message_id } => {
+            model::AgentWorkerEvent::Thinking { text, message_id }
+        }
+        types::AgentWorkerEvent::Text { text, message_id } => {
+            model::AgentWorkerEvent::Text { text, message_id }
+        }
+        types::AgentWorkerEvent::ToolCall { tool_call } => {
+            model::AgentWorkerEvent::ToolCall(Box::new(convert_tool_call(tool_call)))
+        }
+        types::AgentWorkerEvent::ToolCallUpdate { tool_call_update } => {
+            model::AgentWorkerEvent::ToolCallUpdate(Box::new(convert_tool_call_update(
+                tool_call_update,
+            )))
+        }
+        types::AgentWorkerEvent::Error { message } => model::AgentWorkerEvent::Error(message),
     }
 }
 

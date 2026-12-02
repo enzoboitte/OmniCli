@@ -688,3 +688,86 @@ fn subagent_envelopes_preserve_transcripts_errors_and_stop_run_identity() {
         }
     );
 }
+
+#[test]
+fn agent_run_updates_decode_the_bridge_snapshot() {
+    let envelope = decode(json!({"event":"session_update","session_id":"agent-session",
+        "update":{"type":"agent_run_update","run":{"phase":"working","active_task_ids":["t2"],"max_parallel":3,
+            "tasks":[
+                {"id":"t1","objective":"parse","depends_on":[],"status":"validated","attempts":1,
+                    "report":"STATUS: done"},
+                {"id":"t2","objective":"test","depends_on":["t1"],"files":["tests/parse.rs"],
+                    "status":"in_progress","attempts":2,
+                    "failure":"tests fail"}],
+            "activity":[{"source":"worker","task_id":"t2","text":"bash cargo test"}]}}}));
+    let BridgeEvent::SessionUpdate { update: types::SessionUpdate::AgentRunUpdate { run }, .. } =
+        envelope.event
+    else {
+        panic!("agent run update")
+    };
+    assert_eq!(run.phase, crate::agent::model::AgentRunPhase::Working);
+    assert_eq!(run.validated_count(), 1);
+    assert_eq!(run.tasks[1].depends_on, ["t1"]);
+    assert_eq!(run.tasks[1].files, ["tests/parse.rs"]);
+    assert!(run.is_running("t2"));
+    assert_eq!(run.max_parallel, 3);
+    assert_eq!(run.tasks[1].status, crate::agent::model::AgentTaskStatus::InProgress);
+    assert_eq!(run.tasks[1].failure.as_deref(), Some("tests fail"));
+    assert_eq!(run.activity[0].source, crate::agent::model::AgentActivitySource::Worker);
+    assert_eq!(run.summary, None);
+
+    let envelope = decode(json!({"event":"session_update","session_id":"agent-session",
+        "update":{"type":"execution_mode_update","execution_mode":"agent"}}));
+    assert!(matches!(
+        envelope.event,
+        BridgeEvent::SessionUpdate {
+            update: types::SessionUpdate::ExecutionModeUpdate {
+                execution_mode: crate::agent::model::ExecutionMode::Agent
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn agent_worker_updates_decode_each_history_step() {
+    let step = |event: serde_json::Value| {
+        let envelope = decode(json!({"event":"session_update","session_id":"agent-session",
+            "update":{"type":"agent_worker_update","task_id":"t2","attempt":2,"event":event}}));
+        let BridgeEvent::SessionUpdate {
+            update: types::SessionUpdate::AgentWorkerUpdate { task_id, attempt, event },
+            ..
+        } = envelope.event
+        else {
+            panic!("agent worker update")
+        };
+        assert_eq!((task_id.as_str(), attempt), ("t2", 2));
+        event
+    };
+    assert_eq!(
+        step(json!({"kind":"thinking","text":"plan","message_id":"r1"})),
+        types::AgentWorkerEvent::Thinking { text: "plan".into(), message_id: Some("r1".into()) }
+    );
+    assert_eq!(
+        step(json!({"kind":"text","text":"STATUS: done"})),
+        types::AgentWorkerEvent::Text { text: "STATUS: done".into(), message_id: None }
+    );
+    let types::AgentWorkerEvent::ToolCall { tool_call } = step(json!({"kind":"tool_call",
+        "tool_call":{"tool_call_id":"c1","title":"bash","kind":"execute","status":"in_progress",
+            "content":[],"raw_input":{"command":"cargo test"},"locations":[]}}))
+    else {
+        panic!("tool call")
+    };
+    assert_eq!(tool_call.raw_input, Some(json!({"command":"cargo test"})));
+    let types::AgentWorkerEvent::ToolCallUpdate { tool_call_update } = step(json!({
+        "kind":"tool_call_update","tool_call_update":{"tool_call_id":"c1",
+            "fields":{"status":"completed","raw_output":"ok"}}}))
+    else {
+        panic!("tool call update")
+    };
+    assert_eq!(tool_call_update.fields.raw_output.as_deref(), Some("ok"));
+    assert_eq!(
+        step(json!({"kind":"error","message":"stopped"})),
+        types::AgentWorkerEvent::Error { message: "stopped".into() }
+    );
+}

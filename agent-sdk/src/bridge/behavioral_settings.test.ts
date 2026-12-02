@@ -447,6 +447,8 @@ test("selected invalid structures fail validation at an allowed scope before any
     ["sandbox.network.httpProxyPort", "local", 0, 1, /port|65535/i],
     ["sandbox.network.socksProxyPort", "local", 65536, 65535, /port|65535/i],
     ["sandbox.network.httpProxyPort", "local", 2.5, 1080, /whole|port/i],
+    ["agentMode.maxParallelAgents", "project", 9, 4, /workers from 1 to 8/i],
+    ["agentMode.maxParallelAgents", "user", 0, 1, /workers from 1 to 8/i],
     [
       "sandbox.network.tlsTerminate",
       "user",

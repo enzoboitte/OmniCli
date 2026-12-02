@@ -50,7 +50,7 @@ fn invalid_submissions_preserve_history_and_reject_before_dispatch_or_navigation
         ("/effort banana", "/effort <low|medium|high|xhigh|max|reset>"),
         ("/effort high extra", "/effort <low|medium|high|xhigh|max|reset>"),
         ("/compact now", "/compact"),
-        ("/mode plan extra", "/mode <id>"),
+        ("/mode plan extra", "/mode <classic|agent|id>"),
         ("/model sonnet extra", "/model"),
         ("/providers extra", "/providers"),
         ("/status extra", "/status"),

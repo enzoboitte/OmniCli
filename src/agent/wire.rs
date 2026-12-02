@@ -85,6 +85,9 @@ pub struct SessionLaunchSettings {
     /// starting Claude first; the bridge uses Claude when that model is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_model: Option<String>,
+    /// How a provider session answers prompts; the bridge runs Claude models in classic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<super::model::ExecutionMode>,
     /// Boxed so the session commands that carry launch settings stay small enough for
     /// clippy's `large_futures` limit in futures that hold a command across an await.
     #[serde(flatten)]
@@ -101,6 +104,7 @@ impl SessionLaunchSettings {
             && self.name.is_none()
             && !self.fork_session
             && self.start_model.is_none()
+            && self.execution_mode.is_none()
             && self.config.is_empty()
     }
 }
@@ -239,6 +243,10 @@ pub enum BridgeCommand {
         session_id: String,
         enabled: bool,
     },
+    SetExecutionMode {
+        session_id: String,
+        execution_mode: super::model::ExecutionMode,
+    },
     GenerateSessionTitle {
         session_id: String,
         description: String,
@@ -374,6 +382,7 @@ impl BridgeCommand {
             Self::SetUltracode { .. } => "set_ultracode",
             Self::RefreshUltracode { .. } => "refresh_ultracode",
             Self::SetFastMode { .. } => "set_fast_mode",
+            Self::SetExecutionMode { .. } => "set_execution_mode",
             Self::GenerateSessionTitle { .. } => "generate_session_title",
             Self::RenameSession { .. } => "rename_session",
             Self::NewSession { .. } => "new_session",
@@ -422,6 +431,7 @@ impl BridgeCommand {
             | Self::SetUltracode { session_id, .. }
             | Self::RefreshUltracode { session_id }
             | Self::SetFastMode { session_id, .. }
+            | Self::SetExecutionMode { session_id, .. }
             | Self::GenerateSessionTitle { session_id, .. }
             | Self::RenameSession { session_id, .. }
             | Self::PermissionResponse { session_id, .. }
@@ -476,6 +486,7 @@ impl BridgeCommand {
             | Self::SetUltracode { .. }
             | Self::RefreshUltracode { .. }
             | Self::SetFastMode { .. }
+            | Self::SetExecutionMode { .. }
             | Self::GenerateSessionTitle { .. }
             | Self::RenameSession { .. }
             | Self::NewSession { .. }
@@ -1406,6 +1417,7 @@ mod tests {
             name: Some("Release prep".to_owned()),
             fork_session: true,
             start_model: None,
+            execution_mode: Some(super::super::model::ExecutionMode::Agent),
             config: Box::new(super::SessionConfig {
                 provider: None,
                 additional_directories: vec!["/work/shared".to_owned()],
@@ -1422,7 +1434,7 @@ mod tests {
             json,
             serde_json::json!({
                 "model": "haiku", "permission_mode": "plan", "effort": "max", "agent": "reviewer",
-                "name": "Release prep", "fork_session": true,
+                "name": "Release prep", "fork_session": true, "execution_mode": "agent",
                 "additional_directories": ["/work/shared"],
                 "settings": {"model": "haiku"},
                 "mcp_configs": [{"docs": {"command": "docs-mcp"}}],

@@ -273,6 +273,8 @@ fn mode_choices_associate_each_session_id_with_its_own_label() {
     assert_eq!(
         rows(&candidates),
         BTreeMap::from([
+            ("classic", ("Classic", Some("classic"))),
+            ("agent", ("Agent", Some("agent"))),
             ("plan", ("Blueprint", Some("plan"))),
             ("code", ("Implement", Some("code")))
         ])
@@ -484,7 +486,7 @@ fn empty_mode_matches_keep_visible_usage_in_the_menu_region() {
     draft(&mut app, "/mode xyz", 0, 9);
     assert!(app.slash.visible().expect("empty argument menu").candidates.is_empty());
     let region = menu_region(&app).join("\n");
-    assert!(region.contains("/mode") && region.contains("<id>"), "{region}");
+    assert!(region.contains("/mode") && region.contains("<classic|agent|id>"), "{region}");
     confirm_selection(&mut app);
     assert_eq!(app.input.text(), "/mode xyz");
     assert!(app.slash.is_visible());

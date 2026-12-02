@@ -764,7 +764,9 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
             hint_rows.extend(crate::ui::input_rows::mouse_selection_hint_rows(width));
         }
         let hint_row_count = u16::try_from(hint_rows.len()).unwrap_or(u16::MAX);
-        let btw_rows = build_btw_status_rows(app, width);
+        // The agent panel shares the side-work band above the editor with BTW requests.
+        let mut btw_rows = crate::ui::agent_panel::build_agent_panel_rows(app, width);
+        btw_rows.extend(build_btw_status_rows(app, width));
         let btw_row_count = u16::try_from(btw_rows.len()).unwrap_or(u16::MAX);
         let footer = serialize_footer_rows(app, width);
         let footer_rows = Vec::from(footer.rows);

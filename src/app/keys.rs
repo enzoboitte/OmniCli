@@ -84,6 +84,9 @@ pub(super) fn is_ctrl_char_shortcut(key: KeyEvent, expected: char) -> bool {
 }
 
 pub(super) fn dispatch_key_by_focus(app: &mut App, key: KeyEvent) -> KeyOutcome {
+    if let Some(outcome) = crate::app::agent_view::handle_inspection_key(app, key) {
+        return outcome;
+    }
     if !app.composer_access().can_edit() {
         return handle_keymap_context(app, KeyContext::ChatBlocked, key);
     }
@@ -310,7 +313,9 @@ fn execute_app_action(app: &mut App, action: AppAction) -> KeyOutcome {
             KeyOutcome::Handled(true)
         }
         AppAction::CancelTurn => handle_turn_control(app).into(),
-        AppAction::SubmitInput => handle_submit(app).into(),
+        AppAction::SubmitInput => {
+            (crate::app::agent_view::open_inspection(app) || handle_submit(app)).into()
+        }
         AppAction::FocusPromptOrAcceptSuggestion => (mention::commit_literal_if_active(app)
             || slash::request_completion(app)
             || handle_focus_toggle(app)
@@ -336,6 +341,7 @@ fn execute_app_action(app: &mut App, action: AppAction) -> KeyOutcome {
         AppAction::PreviousMode => step_mode(app, Step::Backward).into(),
         AppAction::IncreaseEffort => step_effort(app, Step::Forward).into(),
         AppAction::DecreaseEffort => step_effort(app, Step::Backward).into(),
+        AppAction::ToggleExecutionMode => toggle_execution_mode(app).into(),
     }
 }
 
@@ -405,12 +411,17 @@ fn execute_input_action(app: &mut App, action: InputAction) -> KeyOutcome {
         InputAction::MoveLineEnd => app.input.textarea_move_end(),
         InputAction::MoveLineStartOrUp => app.input.textarea_move_line_start_or_up(),
         InputAction::MoveLineEndOrDown => app.input.textarea_move_line_end_or_down(),
+        // With an empty prompt, the arrows inspect the agent Todo before recalling history.
         InputAction::MoveUp => {
-            let _ = try_move_input_cursor_up(app);
+            if !(app.input.is_empty() && crate::app::agent_view::step_task_selection(app, false)) {
+                let _ = try_move_input_cursor_up(app);
+            }
             true
         }
         InputAction::MoveDown => {
-            let _ = try_move_input_cursor_down(app);
+            if !(app.input.is_empty() && crate::app::agent_view::step_task_selection(app, true)) {
+                let _ = try_move_input_cursor_down(app);
+            }
             true
         }
         InputAction::DeleteCharBefore => delete_input_char_before(app),
@@ -742,6 +753,7 @@ fn is_session_control_action(action: Option<KeyAction>) -> bool {
                 | AppAction::PreviousMode
                 | AppAction::IncreaseEffort
                 | AppAction::DecreaseEffort
+                | AppAction::ToggleExecutionMode
         ))
     )
 }
@@ -775,6 +787,14 @@ fn step_mode(app: &mut App, step: Step) -> bool {
     };
     let target = modes[target_index].id.clone();
     slash::request_mode_change(app, &target)
+}
+
+fn toggle_execution_mode(app: &mut App) -> bool {
+    if !session_controls_ready(app) {
+        return false;
+    }
+    let target = app.session_runtime.execution_mode.toggled();
+    slash::request_execution_mode(app, target)
 }
 
 /// Moves to the adjacent effort level the current model supports, stopping at

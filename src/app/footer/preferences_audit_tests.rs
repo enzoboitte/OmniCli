@@ -15,6 +15,7 @@ fn requested_fields() -> Value {
         {"id":"ultracode","visible":false,"side":"left"},
         {"id":"fastMode","visible":false,"side":"left"},
         {"id":"runningSubagents","visible":false,"side":"left"},
+        {"id":"agentMode","visible":false,"side":"left"},
         {"id":"directory","visible":true,"side":"right","color":"orange"},
         {"id":"gitBranch","visible":false,"side":"right"},
         {"id":"contextRemaining","visible":false,"side":"right"}

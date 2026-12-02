@@ -31,6 +31,7 @@ pub enum PendingCommandAck {
     HistoryExport,
     FastMode,
     Ultracode,
+    ExecutionMode,
     ConfigOption { option_id: String },
 }
 
@@ -279,6 +280,8 @@ pub(crate) enum ComposerBlockReason {
     CommandPending,
     Error,
     Shutdown,
+    /// The user reads an agent-mode worker's history, which takes no input.
+    AgentInspection,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

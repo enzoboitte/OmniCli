@@ -1,6 +1,7 @@
 import type { AvailableAgent, AvailableModel, Json, SettingDescriptor, SettingsScope } from "../types.js";
 import { canonicalModelName } from "./model_metadata.js";
 import { settingsLayout } from "./settings_layout.js";
+import { MAX_PARALLEL_AGENTS, MAX_PARALLEL_AGENTS_SETTING } from "./agent_settings.js";
 
 // This is the only catalog. Rust receives descriptors, never a second set of rules.
 const ALL_SCOPES: SettingsScope[] = ["user", "project", "local"];
@@ -27,6 +28,7 @@ const DEFINITIONS: Definition[] = [
   ["enableWorkflows", "Dynamic workflows", "Allow workflow orchestration when available for your account.", "boolean"],
   ["workflowKeywordTriggerEnabled", "Workflow keyword trigger", "Allow keyword-triggered workflows.", "boolean"],
   ["workflowSizeGuideline", "Workflow size", "Agent-count guideline: small aims below 5, medium below 10, large below 50; unrestricted gives no guideline. Account restrictions still apply.", "string", ["unrestricted", "small", "medium", "large"]],
+  [MAX_PARALLEL_AGENTS_SETTING, "Agent mode: parallel workers", `Workers an agent-mode run executes at once, from ${MAX_PARALLEL_AGENTS.min} to ${MAX_PARALLEL_AGENTS.max}. Tasks whose dependencies are validated start as slots free up. Read when an agent run starts. Default: ${MAX_PARALLEL_AGENTS.default}.`, "number"],
   ["permissions.defaultMode", "Default permission mode", "Starting permission mode for new sessions, subject to workspace trust and account restrictions.", "string", ["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"], ["user"]],
   ["worktree.baseRef", "Worktree base ref", "Base used when creating a worktree.", "string", ["fresh", "head"]],
   ["useAutoModeDuringPlan", "Auto mode during planning", "Allow native auto mode while planning when the model, account and permission policy support it.", "boolean", undefined, ["user", "local"]],
@@ -95,7 +97,7 @@ export function settingsCatalog(models: AvailableModel[] = [], agents: Available
     writable_scopes: unavailable ? [] : scopes ?? ALL_SCOPES,
     allows_custom: kind !== "boolean" && choices === undefined,
     reset: "Reset clears this scope's value and uses the other scopes or Default.",
-    application: ["spinnerTipsEnabled", "respectGitignore", "prefersReducedMotion", "autoScrollEnabled", "showTurnDuration", "showMessageTimestamps", "timeFormat", "preferredNotifChannel"].includes(id) || isAppSetting({ id }) ? "host" : "next_session",
+    application: ["spinnerTipsEnabled", "respectGitignore", "prefersReducedMotion", "autoScrollEnabled", "showTurnDuration", "showMessageTimestamps", "timeFormat", "preferredNotifChannel", MAX_PARALLEL_AGENTS_SETTING].includes(id) || isAppSetting({ id }) ? "host" : "next_session",
     ...(unavailable ? { unavailable } : {}),
   }));
   for (const setting of catalog) {

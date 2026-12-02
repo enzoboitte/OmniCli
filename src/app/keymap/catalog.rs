@@ -121,6 +121,13 @@ const ACTION_CATALOG: &[KeyActionDescriptor] = &[
         default_contexts: &[KeyContext::ChatInput],
     },
     KeyActionDescriptor {
+        action: KeyAction::App(AppAction::ToggleExecutionMode),
+        id: "app.toggle_execution_mode",
+        label: "Toggle execution mode",
+        description: "Switch a provider session between classic and agent execution.",
+        default_contexts: &[KeyContext::ChatInput],
+    },
+    KeyActionDescriptor {
         action: KeyAction::Input(InputAction::MoveCharLeft),
         id: "input.move_char_left",
         label: "Move left",

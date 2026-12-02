@@ -7,6 +7,7 @@ import type {
   BridgeEvent,
   CurrentModel,
   EffortLevel,
+  ExecutionMode,
   McpServerStatus,
   ModeState,
   PermissionOutcome,
@@ -77,6 +78,9 @@ import {
   type ReviewVerdict,
 } from "./permission_policy.js";
 import { asRecordOrNull } from "./shared.js";
+import { AgentRun, gitDiff, type AgentRunHost } from "./orchestrator.js";
+import { readMaxParallelAgents } from "./agent_settings.js";
+import { jsonValue, providerToolCall, providerToolCallUpdate, toolKind } from "./provider_tool_events.js";
 
 interface ProviderRuntimeEvent {
   type: string;
@@ -84,9 +88,11 @@ interface ProviderRuntimeEvent {
 }
 
 interface QueuedPrompt {
-  kind: "prompt" | "compact" | "context";
+  kind: "prompt" | "agent" | "compact" | "context";
   messageUuid: string;
   prompt: string;
+  /** Agent mode: the earlier turns, kept apart from the request the orchestrator plans. */
+  context?: string;
   attachments: Array<{ type: "blob"; data: string; mimeType: string }>;
 }
 
@@ -168,9 +174,16 @@ interface LogicalSession {
   closing: boolean;
   /** Opened on the saved provider model: Claude starts with these settings once a Claude model is chosen. */
   claudeLaunch?: SessionLaunchSettings;
+  /** Agent mode needs a provider model; a Claude backend always runs classic. */
+  executionMode: ExecutionMode;
+  agentRun?: AgentRun;
 }
 
 const CLAUDE_ORIGIN = "claude";
+/** Turns answered by agent mode: each run starts fresh sessions, which see them as context. */
+const AGENT_ORIGIN = "agent";
+/** Small local models drive agent mode: they get a short excerpt of the conversation. */
+const AGENT_CONTEXT_CHAR_LIMIT = 6_000;
 /** Provider turns of a resumed session: no runtime of this process has seen them. */
 const RESTORED_ORIGIN = "restored";
 const CONTEXT_CHAR_LIMIT = 30_000;
@@ -225,10 +238,12 @@ export async function handleProviderCommand(
       if (command.command === "create_session" || command.command === "new_session") takePendingRestore();
       const startModel = command.launch_settings.start_model;
       delete command.launch_settings.start_model;
+      const executionMode = command.launch_settings.execution_mode ?? "classic";
+      delete command.launch_settings.execution_mode;
       if (command.command === "create_session" && !provider && startModel) {
         // Opening on the saved provider model skips starting Claude until a Claude model is chosen.
         const model = await awaitCatalogModel(startModel, SAVED_MODEL_WAIT_MS);
-        if (model && (await startProviderSession(command.cwd, command.launch_settings, logicalSessions.size > 0, requestId, undefined, model))) {
+        if (model && (await startProviderSession(command.cwd, command.launch_settings, executionMode, logicalSessions.size > 0, requestId, undefined, model))) {
           return true;
         }
       }
@@ -246,14 +261,14 @@ export async function handleProviderCommand(
         const sessionId = fork ? randomUUID() : command.session_id;
         if (fork) copyStoredTurns(command.session_id, sessionId);
         const cwd = turns.find((turn) => turn.cwd)?.cwd || process.cwd();
-        await startProviderSession(cwd, command.launch_settings, logicalSessions.size > 0, requestId, { sessionId, turns });
+        await startProviderSession(cwd, command.launch_settings, executionMode, logicalSessions.size > 0, requestId, { sessionId, turns });
         return true;
       }
       if (command.command === "resume_session" || command.command === "resume_session_at") {
         slashError(command.session_id, `${PROVIDER_LABELS[provider.kind]} sessions cannot be resumed; start a new session instead.`, requestId);
         return true;
       }
-      await startProviderSession(command.cwd, command.launch_settings, command.command === "new_session" || logicalSessions.size > 0, requestId);
+      await startProviderSession(command.cwd, command.launch_settings, executionMode, command.command === "new_session" || logicalSessions.size > 0, requestId);
       return true;
     }
     case "shutdown":
@@ -301,6 +316,7 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, mode
     phase: "working",
     replyParts: [],
     closing: false,
+    executionMode: "classic",
   };
 }
 
@@ -314,6 +330,7 @@ const SAVED_MODEL_WAIT_MS = 4000;
 async function startProviderSession(
   cwd: string,
   launchSettings: SessionLaunchSettings,
+  executionMode: ExecutionMode,
   replacing: boolean,
   requestId: string | undefined,
   restore?: { sessionId: string; turns: StoredTurn[] },
@@ -337,6 +354,7 @@ async function startProviderSession(
   const requestedMode = launchSettings.permission_mode === "bypassPermissions" ? "auto" : launchSettings.permission_mode;
   const modeId = providerModeState(requestedMode ?? "default").current_mode_id;
   const session = newLogicalSession(restore?.sessionId ?? randomUUID(), cwd, false, modeId);
+  session.executionMode = executionMode;
   const historyUpdates = restore ? restore.turns.map(storedTurnUpdate) : [];
   if (restore) seedTranscript(session, historyUpdates, restore.turns);
   if (preset) {
@@ -388,6 +406,7 @@ async function startProviderSession(
   );
   emitSessionUpdate(session.sessionId, { type: "providers_update", providers: providerStatuses(session) });
   emitSessionUpdate(session.sessionId, { type: "available_commands_update", commands: providerCommands(cwd), source: "supportedCommands", generation: 1 });
+  emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: session.executionMode });
   return true;
 }
 
@@ -480,6 +499,7 @@ async function closeAllLogicalSessions(): Promise<void> {
 async function closeLogicalSession(session: LogicalSession): Promise<void> {
   session.closing = true;
   rejectPendingPermissions(session);
+  await session.agentRun?.cancel().catch(() => undefined);
   await closeGroup(session);
 }
 
@@ -609,6 +629,10 @@ async function handleSharedCommand(
           }
           session.backend = "claude";
           emitProviders(session);
+          if (session.executionMode === "agent") {
+            session.executionMode = "classic";
+            emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: "classic" });
+          }
         }
         return false;
       }
@@ -647,6 +671,9 @@ async function handleSharedCommand(
       if (session.backend !== "provider") return false;
       await handleProviderOnlyCommand(session, command, requestId);
       return true;
+    case "set_execution_mode":
+      setExecutionMode(session, command.execution_mode, requestId);
+      return true;
     case "export_session_history":
       if (!session.transcript.some((entry) => entry.origin !== CLAUDE_ORIGIN)) return false;
       exportTranscript(session, requestId);
@@ -668,6 +695,19 @@ async function setProviderModel(session: LogicalSession, model: CatalogModel, re
   emitProviders(session);
 }
 
+function setExecutionMode(session: LogicalSession, mode: ExecutionMode, requestId: string | undefined): void {
+  if (session.activeMessageUuid) {
+    slashError(session.sessionId, "failed to set mode: wait for the current turn to finish", requestId);
+    return;
+  }
+  if (mode === "agent" && session.backend !== "provider") {
+    slashError(session.sessionId, "Agent mode needs a provider model (Ollama, llama.cpp, OpenAI-compatible, Copilot...): pick one with /model.", requestId);
+    return;
+  }
+  session.executionMode = mode;
+  emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: mode }, requestId);
+}
+
 async function cancelProviderTurn(session: LogicalSession, requestId: string | undefined): Promise<void> {
   const stillQueued = session.queue.map((entry) => entry.messageUuid);
   session.queue = [];
@@ -675,7 +715,14 @@ async function cancelProviderTurn(session: LogicalSession, requestId: string | u
     session.pendingQuestions.delete(toolCallId);
     pending.resolve({ outcome: "cancelled" });
   }
-  if (session.activeMessageUuid && session.group) {
+  if (session.agentRun) {
+    try {
+      await session.agentRun.cancel();
+    } catch (error) {
+      slashError(session.sessionId, `failed to interrupt turn: ${errorMessage(error)}`, requestId);
+      return;
+    }
+  } else if (session.activeMessageUuid && session.group) {
     try {
       await session.group.handle.abort();
     } catch (error) {
@@ -720,6 +767,9 @@ async function handleProviderOnlyCommand(
     }
     case "permission_response":
       resolvePermission(session, command.tool_call_id, command.outcome);
+      return;
+    case "set_execution_mode":
+      setExecutionMode(session, command.execution_mode, requestId);
       return;
     case "set_mode": {
       const mode = providerModeState(command.mode);
@@ -776,7 +826,8 @@ async function handleProviderOnlyCommand(
 // --- Shared transcript ----------------------------------------------------------------------
 
 function currentOrigin(session: LogicalSession): string {
-  return session.backend === "provider" && session.group ? session.group.key : CLAUDE_ORIGIN;
+  if (session.backend !== "provider" || !session.group) return CLAUDE_ORIGIN;
+  return session.executionMode === "agent" ? AGENT_ORIGIN : session.group.key;
 }
 
 function currentModelId(session: LogicalSession): string {
@@ -788,22 +839,25 @@ function currentModelId(session: LogicalSession): string {
  * last took part, most recent first when the budget runs out.
  */
 function takeContext(session: LogicalSession, origin: string): string | undefined {
-  const from = session.seen.get(origin) ?? 0;
-  const unseen = session.transcript.slice(from).filter((entry) => entry.origin !== origin);
+  // Agent mode opens fresh sessions for every prompt: they have seen no turn, their own included.
+  const agent = origin === AGENT_ORIGIN;
+  const from = agent ? 0 : session.seen.get(origin) ?? 0;
+  const unseen = session.transcript.slice(from).filter((entry) => agent || entry.origin !== origin);
   session.seen.set(origin, session.transcript.length);
   if (unseen.length === 0) return undefined;
   const lines: string[] = [];
-  let budget = CONTEXT_CHAR_LIMIT;
+  let budget = agent ? AGENT_CONTEXT_CHAR_LIMIT : CONTEXT_CHAR_LIMIT;
+  const entryLimit = agent ? AGENT_CONTEXT_CHAR_LIMIT / 3 : ENTRY_CHAR_LIMIT;
   for (let index = unseen.length - 1; index >= 0 && budget > 0; index -= 1) {
     const entry = unseen[index] as TranscriptEntry;
-    const text = entry.text.length > ENTRY_CHAR_LIMIT ? `${entry.text.slice(0, ENTRY_CHAR_LIMIT)}\n[...]` : entry.text;
+    const text = entry.text.length > entryLimit ? `${entry.text.slice(0, entryLimit)}\n[...]` : entry.text;
     const line = entry.role === "user" ? `User: ${text}` : `Assistant (${entry.model}): ${text}`;
     budget -= line.length;
     lines.unshift(line);
   }
   return [
     "<conversation_context>",
-    "Earlier turns of this conversation, answered by other models. Continue from them.",
+    agent ? "Earlier turns of this conversation. Continue from them." : "Earlier turns of this conversation, answered by other models. Continue from them.",
     "",
     lines.join("\n\n"),
     "</conversation_context>",
@@ -927,7 +981,10 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
     session.claudeModels = event.available_models;
     saveClaudeModels(event.available_models);
     const registered = session;
-    queueMicrotask(() => emitProviders(registered));
+    queueMicrotask(() => {
+      emitProviders(registered);
+      emitSessionUpdate(registered.sessionId, { type: "execution_mode_update", execution_mode: registered.executionMode });
+    });
     return { ...event, available_models: availableModels(session), mode: event.mode ? syncClaudeMode(session, event.mode) : event.mode };
   }
   if (!("session_id" in event)) return event;
@@ -1096,10 +1153,15 @@ function enqueuePrompt(
     }
   }
   const origin = currentOrigin(session);
+  if (origin === AGENT_ORIGIN && attachments.length > 0) return reject("agent mode does not take images; switch to /mode classic to send them.");
   const context = takeContext(session, origin);
   recordUserPrompt(session, userText, typedText);
-  const prompt = context ? `${context}\n\n${userText}` : userText;
-  session.queue.push({ kind: "prompt", messageUuid: command.message_uuid, prompt, attachments });
+  if (origin === AGENT_ORIGIN) {
+    session.queue.push({ kind: "agent", messageUuid: command.message_uuid, prompt: userText, ...(context ? { context } : {}), attachments });
+  } else {
+    const prompt = context ? `${context}\n\n${userText}` : userText;
+    session.queue.push({ kind: "prompt", messageUuid: command.message_uuid, prompt, attachments });
+  }
   writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
   dispatchNextPrompt(session);
   return true;
@@ -1129,6 +1191,10 @@ function dispatchNextPrompt(session: LogicalSession): void {
     void compactProviderSession(session, group, next.prompt);
     return;
   }
+  if (next.kind === "agent") {
+    void runAgentPrompt(session, next);
+    return;
+  }
   group.handle
     .send({ prompt: next.prompt, ...(next.attachments.length > 0 ? { attachments: next.attachments } : {}) })
     .catch((error: unknown) => {
@@ -1136,6 +1202,49 @@ function dispatchNextPrompt(session: LogicalSession): void {
       session.turnError = errorMessage(error);
       finishTurn(session, false);
     });
+}
+
+/** Answer a prompt in agent mode: orchestrator, isolated workers, then a tool-less summary. */
+async function runAgentPrompt(session: LogicalSession, next: QueuedPrompt): Promise<void> {
+  const model = catalogModel(session.providerModel ?? "");
+  if (!model) {
+    session.turnError = "no provider model is selected";
+    finishTurn(session, false);
+    return;
+  }
+  const run = new AgentRun(agentHost(session, model), next.prompt, next.context);
+  session.agentRun = run;
+  const outcome = await run.run();
+  if (session.agentRun === run) session.agentRun = undefined;
+  if (session.activeMessageUuid !== next.messageUuid) return;
+  if (outcome.error) session.turnError = `agent mode: ${outcome.error}`;
+  finishTurn(session, outcome.cancelled);
+}
+
+function agentHost(session: LogicalSession, model: CatalogModel): AgentRunHost {
+  return {
+    open: (spec) => providerBackend().openSession({
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      onPermission: spec.onPermission,
+      tools: spec.tools,
+      ...(spec.availableTools ? { availableTools: spec.availableTools } : {}),
+      systemMessage: spec.systemMessage,
+      hooks: spec.hooks,
+    }),
+    settlePermission: (request) => settleProviderPermission(session, request),
+    publish: (snapshot) => {
+      if (!session.closing) emitSessionUpdate(session.sessionId, { type: "agent_run_update", run: snapshot });
+    },
+    workerEvent: (taskId, attempt, event) => {
+      if (!session.closing) emitSessionUpdate(session.sessionId, { type: "agent_worker_update", task_id: taskId, attempt, event });
+    },
+    emitText: (text) => {
+      startResponse(session);
+      emitText(session, text);
+    },
+    diff: (paths) => gitDiff(session.cwd, paths),
+    maxParallel: () => readMaxParallelAgents(session.cwd),
+  };
 }
 
 async function compactProviderSession(session: LogicalSession, group: ProviderGroup, instructions: string): Promise<void> {
@@ -1353,47 +1462,20 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
     }
     case "tool.execution_start": {
       flushText(session);
-      const toolCallId = stringField(data, "toolCallId");
-      if (!toolCallId) return;
-      const toolName = stringField(data, "toolName") ?? "tool";
-      if (isAskUserTool(toolName)) {
-        session.hiddenToolCalls.add(toolCallId);
+      const toolCall = providerToolCall(data);
+      if (!toolCall) return;
+      if (isAskUserTool(stringField(data, "toolName") ?? "")) {
+        session.hiddenToolCalls.add(toolCall.tool_call_id);
         return;
       }
       startResponse(session);
-      emitSessionUpdate(id, {
-        type: "tool_call",
-        tool_call: {
-          tool_call_id: toolCallId,
-          title: stringField(data, "toolTitle") ?? toolName,
-          kind: toolKind(toolName),
-          status: "in_progress",
-          content: [],
-          raw_input: jsonValue(data.arguments),
-          locations: [],
-        },
-      });
+      emitSessionUpdate(id, { type: "tool_call", tool_call: toolCall });
       return;
     }
     case "tool.execution_complete": {
-      const toolCallId = stringField(data, "toolCallId");
-      if (!toolCallId || session.hiddenToolCalls.delete(toolCallId)) return;
-      const result = asRecordOrNull(data.result);
-      const error = asRecordOrNull(data.error);
-      const output = data.success === false
-        ? stringField(error ?? {}, "message") ?? "Tool failed."
-        : stringField(result ?? {}, "detailedContent") ?? stringField(result ?? {}, "content") ?? "";
-      emitSessionUpdate(id, {
-        type: "tool_call_update",
-        tool_call_update: {
-          tool_call_id: toolCallId,
-          fields: {
-            status: data.success === false ? "failed" : "completed",
-            raw_output: output,
-            ...(output ? { content: [{ type: "content", content: { type: "text", text: output } }] } : {}),
-          },
-        },
-      });
+      const update = providerToolCallUpdate(data);
+      if (!update || session.hiddenToolCalls.delete(update.tool_call_id)) return;
+      emitSessionUpdate(id, { type: "tool_call_update", tool_call_update: update });
       return;
     }
     case "assistant.usage": {
@@ -1857,28 +1939,9 @@ function permissionToolCall(toolCallId: string, request: Record<string, unknown>
   };
 }
 
-function toolKind(toolName: string): string {
-  const name = toolName.toLowerCase();
-  if (/(shell|bash|powershell|command|terminal)/.test(name)) return "execute";
-  if (/(edit|write|create|apply_patch|str_replace)/.test(name)) return "edit";
-  if (/(view|read)/.test(name)) return "read";
-  if (/(grep|glob|search|find)/.test(name)) return "search";
-  if (/(fetch|web|url)/.test(name)) return "fetch";
-  return "other";
-}
-
 function stringField(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function jsonValue(value: unknown): import("../types.js").Json | undefined {
-  if (value === undefined) return undefined;
-  try {
-    return JSON.parse(JSON.stringify(value)) as import("../types.js").Json;
-  } catch {
-    return undefined;
-  }
 }
 
 function errorMessage(error: unknown): string {

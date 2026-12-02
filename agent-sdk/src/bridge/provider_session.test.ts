@@ -102,7 +102,7 @@ function captureEvents(t: test.TestContext): BridgeEventEnvelope[] {
 async function startProviderOnlySession(
   t: test.TestContext,
   permissionMode?: "bypassPermissions",
-): Promise<{ events: BridgeEventEnvelope[]; session: FakeSession; sessionId: string }> {
+): Promise<{ events: BridgeEventEnvelope[]; session: FakeSession; sessionId: string; sessions: FakeSession[] }> {
   const { sessions } = installFakeBackend();
   const events = captureEvents(t);
   const provider: ProviderConfig = { kind: "librechat", model: "agent_a", base_url: "https://example.test/v1" };
@@ -118,7 +118,7 @@ async function startProviderOnlySession(
   const session = sessions[0];
   assert.ok(connected && session, "session connected");
   assert.equal(session.options.model, "librechat/agent_a");
-  return { events, session, sessionId: connected.session_id as string };
+  return { events, session, sessionId: connected.session_id as string, sessions };
 }
 
 function prompt(sessionId: string, messageUuid: string, text: string): Extract<BridgeCommand, { command: "prompt" }> {
@@ -477,4 +477,136 @@ test("provider keys and account tokens come from the environment", async () => {
     }),
     /OMNICLI_GITHUB_TOKEN_ME/,
   );
+});
+
+// --- Agent mode -----------------------------------------------------------------------------
+
+async function waitFor(condition: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+async function callTool(session: FakeSession, name: string, args: unknown): Promise<{ textResultForLlm: string; resultType: string }> {
+  const tool = session.options.tools?.find((entry) => entry.name === name);
+  assert.ok(tool, `${name} is defined`);
+  return tool.handler(args);
+}
+
+function lastRun(events: BridgeEventEnvelope[]): { phase: string; tasks: Array<{ id: string; status: string; report?: string }> } | undefined {
+  const update = events.filter((event) => (event.update as { type?: string } | undefined)?.type === "agent_run_update").at(-1)?.update;
+  return (update as { run: { phase: string; tasks: Array<{ id: string; status: string; report?: string }> } } | undefined)?.run;
+}
+
+async function startAgentSession(t: test.TestContext) {
+  const started = await startProviderOnlySession(t, "bypassPermissions");
+  await handleProviderCommand({ command: "set_execution_mode", session_id: started.sessionId, execution_mode: "agent" });
+  const update = started.events.filter((event) => (event.update as { type?: string } | undefined)?.type === "execution_mode_update").at(-1);
+  assert.ok(update);
+  assert.equal((update.update as { execution_mode: string }).execution_mode, "agent");
+  return started;
+}
+
+test("agent mode plans read-only, runs each task in a fresh worker and summarizes without tools", async (t) => {
+  const { events, sessionId, sessions } = await startAgentSession(t);
+  events.length = 0;
+  await handleProviderCommand(prompt(sessionId, "m1", "Add a greeting command"));
+  await waitFor(() => sessions.length === 2, "the orchestrator");
+  const orchestrator = sessions[1] as FakeSession;
+  assert.deepEqual(orchestrator.options.availableTools, ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task"]);
+  assert.deepEqual((await orchestrator.permission({ kind: "write", fileName: "src/a.rs" })).kind, "reject", "the orchestrator cannot write");
+  assert.equal((await orchestrator.permission({ kind: "shell", fullCommandText: "rm -rf ." })).kind, "reject", "the orchestrator cannot run commands");
+  assert.match(orchestrator.sent[0] as string, /Add a greeting command[\s\S]*<\/todo_state>$/, "the Todo state ends the message");
+
+  await callTool(orchestrator, "create_todo", { tasks: [
+    { id: "t1", objective: "Add the greet function", files: ["src/greet.rs"], depends_on: [] },
+    { id: "t2", objective: "Wire greet into the CLI", files: ["src/main.rs"], depends_on: ["t1"] },
+  ] });
+  assert.match((await callTool(orchestrator, "dispatch_worker", { task_id: "t2", objective: "Call greet() from main" })).textResultForLlm, /starts once t1/, "dependencies come first");
+  orchestrator.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => sessions.length === 3, "the first worker");
+  const first = sessions[2] as FakeSession;
+  assert.equal(first.options.availableTools, undefined, "workers keep every tool");
+  assert.match(first.sent[0] as string, /Add the greet function[\s\S]*Files of this task: src\/greet\.rs/);
+  first.emit({ type: "tool.execution_start", data: { toolCallId: "w1", toolName: "create", arguments: { path: "src/greet.rs" } } });
+  first.emit({ type: "assistant.message", data: { messageId: "r1", content: "STATUS: done\nACTIONS:\n- created greet() in src/greet.rs" } });
+  first.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => orchestrator.sent.length === 2, "the first report");
+  assert.ok(first.disconnected, "a worker's session closes with its task");
+  assert.match(orchestrator.sent[1] as string, /<worker_report task="t1"[\s\S]*created greet\(\)[\s\S]*<\/todo_state>$/);
+  assert.equal(sessions.length, 3, "a task waits for the validation of its dependencies");
+  assert.match((await callTool(orchestrator, "validate_task", { task_id: "t1", approved: true })).textResultForLlm, /Started: t2/);
+  orchestrator.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => sessions.length === 4, "the second worker");
+  const second = sessions[3] as FakeSession;
+  assert.equal(second.sent.length, 1, "a worker starts from an empty history");
+  assert.match(second.sent[0] as string, /Call greet\(\) from main/, "the orchestrator's brief reaches the worker");
+  assert.match(second.sent[0] as string, /created greet\(\) in src\/greet\.rs/, "the report of the task it depends on is injected");
+  second.emit({ type: "assistant.message", data: { messageId: "r2", content: "STATUS: done\nVERIFICATION:\n- cargo test: ok" } });
+  second.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => orchestrator.sent.length === 3, "the second report");
+  await callTool(orchestrator, "validate_task", { task_id: "t2", approved: true });
+  orchestrator.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => sessions.length === 5, "the summary");
+  const summary = sessions[4] as FakeSession;
+  assert.deepEqual(summary.options.availableTools, [], "the summary runs without tools");
+  assert.match(summary.sent[0] as string, /cargo test: ok/);
+  summary.emit({ type: "assistant.message_delta", data: { messageId: "s1", deltaContent: "Added greet()." } });
+  summary.emit({ type: "session.idle", data: {} });
+
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the end of the turn");
+  const chunks = events
+    .filter((event) => (event.update as { type?: string } | undefined)?.type === "agent_message_chunk")
+    .map((event) => (event.update as { content: { text: string } }).content.text);
+  assert.deepEqual(chunks, ["Added greet()."], "only the summary reaches the conversation");
+  const run = lastRun(events);
+  assert.equal(run?.phase, "done");
+  assert.deepEqual(run?.tasks.map((task) => task.status), ["validated", "validated"]);
+});
+
+test("agent mode stops a worker past its tool-call limit and reports it", async (t) => {
+  const { sessionId, sessions } = await startAgentSession(t);
+  await handleProviderCommand(prompt(sessionId, "m1", "Refactor everything"));
+  await waitFor(() => sessions.length === 2, "the orchestrator");
+  const orchestrator = sessions[1] as FakeSession;
+  await callTool(orchestrator, "create_todo", { tasks: [{ id: "t1", objective: "Refactor", files: ["src/lib.rs"], depends_on: [] }] });
+  orchestrator.emit({ type: "session.idle", data: {} });
+  await waitFor(() => sessions.length === 3, "the worker");
+  const worker = sessions[2] as FakeSession;
+  const preToolUse = worker.options.hooks?.onPreToolUse;
+  assert.ok(preToolUse);
+  for (let call = 0; call < 50; call += 1) {
+    worker.emit({ type: "tool.execution_start", data: { toolCallId: `c${call}`, toolName: "bash", arguments: { command: "ls" } } });
+  }
+  assert.equal(preToolUse({ toolName: "bash", toolArgs: {} })?.permissionDecision, "deny", "calls past the limit are denied");
+  assert.ok(worker.aborted >= 1, "a worker that keeps calling tools is stopped");
+  worker.emit({ type: "session.idle", data: { aborted: true } });
+  await waitFor(() => orchestrator.sent.length === 2, "the report");
+  assert.match(orchestrator.sent[1] as string, /stopped after \d+ tool calls/);
+});
+
+test("agent mode ends a run whose orchestrator makes no progress", async (t) => {
+  const { events, sessionId, sessions } = await startAgentSession(t);
+  events.length = 0;
+  await handleProviderCommand(prompt(sessionId, "m1", "Do something"));
+  await waitFor(() => sessions.length === 2, "the orchestrator");
+  const orchestrator = sessions[1] as FakeSession;
+  orchestrator.emit({ type: "session.idle", data: {} });
+  for (let turn = 2; turn <= 3; turn += 1) {
+    await waitFor(() => orchestrator.sent.length === turn, `nudge ${turn}`);
+    assert.match(orchestrator.sent[turn - 1] as string, /Call create_todo now[\s\S]*<\/todo_state>$/);
+    orchestrator.emit({ type: "session.idle", data: {} });
+  }
+  await waitFor(() => events.some((event) => event.event === "turn_error"), "the failed turn");
+  assert.equal(orchestrator.sent.length, 3, "no orchestrator turn past the idle limit");
+  assert.equal(sessions.length, 2, "no worker or summary runs without a Todo");
+  assert.match(String(events.find((event) => event.event === "turn_error")?.message), /no progress/);
+  assert.equal(lastRun(events)?.phase, "failed");
 });

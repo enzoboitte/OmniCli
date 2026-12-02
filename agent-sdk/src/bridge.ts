@@ -1061,6 +1061,9 @@ async function handleCommand(
     case "elicitation_response":
       handleInteractionCommand(command);
       return;
+    case "set_execution_mode":
+      slashError(command.session_id, "Cannot switch execution mode: no active session.", requestId);
+      return;
     default:
       bridgeLogger.error({
         target: LOG_TARGETS.BRIDGE_PROTOCOL,
