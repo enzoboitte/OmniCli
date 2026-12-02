@@ -145,13 +145,14 @@ function launchCommand(launchSettings: unknown): string {
 
 test("launch envelope decoding preserves authored payloads, empty prompts and lifecycle identity", () => {
   const raw =
-    '{"command":"create_session","request_id":"launch-request","cwd":"/work","launch_settings":{"name":"Release prep","fork_session":true,"additional_directories":["/work/shared"],"settings":{"spinnerTipsEnabled":false,"nested":{"literal":[1,"two"]}},"mcp_configs":[{"docs":{"command":"docs-mcp","args":["--literal"]}}],"strict_mcp_config":true,"system_prompt":"  First\\nSecond  ","append_system_prompt":""}}';
+    '{"command":"create_session","request_id":"launch-request","cwd":"/work","launch_settings":{"name":"Release prep","fork_session":true,"start_model":"lc/agent_a","additional_directories":["/work/shared"],"settings":{"spinnerTipsEnabled":false,"nested":{"literal":[1,"two"]}},"mcp_configs":[{"docs":{"command":"docs-mcp","args":["--literal"]}}],"strict_mcp_config":true,"system_prompt":"  First\\nSecond  ","append_system_prompt":""}}';
   const parsed = parseCommandEnvelope(raw);
   assert.equal(parsed.requestId, "launch-request");
   assert.equal(parsed.command.command, "create_session");
   assert.deepEqual(parsed.command.launch_settings, {
     name: "Release prep",
     fork_session: true,
+    start_model: "lc/agent_a",
     additional_directories: ["/work/shared"],
     settings: { spinnerTipsEnabled: false, nested: { literal: [1, "two"] } },
     mcp_configs: [{ docs: { command: "docs-mcp", args: ["--literal"] } }],
@@ -208,4 +209,12 @@ test("launch envelope decoding preserves authored payloads, empty prompts and li
       new RegExp(field),
     );
   }
+});
+
+test("configure_providers accepts Claude entries beside the --provider kinds", () => {
+  const parsed = parseCommandEnvelope(
+    '{"command":"configure_providers","providers":[{"name":"claude","kind":"anthropic"},{"name":"lc","kind":"librechat","base_url":"https://x/v1"}]}',
+  );
+  assert.equal(parsed.command.command, "configure_providers");
+  assert.deepEqual(parsed.command.providers.map((entry) => entry.kind), ["anthropic", "librechat"]);
 });

@@ -437,7 +437,13 @@ async fn driver_gates_session_commands_and_publishes_a_usable_connection_only_af
         } else {
             json!({"command":"create_session","cwd":params.cwd_raw,"resume":null,"continue_session":false,"launch_settings":{"name":"selected name"}})
         };
-        let commands = fixture.commands();
+        let mut commands = fixture.commands();
+        for command in &mut commands {
+            // The saved model of this machine's provider store; covered by its own test.
+            if let Some(settings) = command["launch_settings"].as_object_mut() {
+                settings.remove("start_model");
+            }
+        }
         assert_eq!(
             commands
                 .iter()

@@ -371,6 +371,35 @@ test("one session switches between Claude and provider models and shares the con
   assert.equal(claudePrompt.chunks[1]?.value, "and now?");
 });
 
+test("a new session opens on the saved provider model without Claude, and on Claude once it is gone", async (t) => {
+  const { sessions } = installFakeBackend();
+  const events = captureEvents(t);
+  await handleProviderCommand({
+    command: "configure_providers",
+    providers: [{ name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k" }],
+  });
+  assert.equal(
+    await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { start_model: "lc/agent_a" } }),
+    true,
+  );
+  const connected = events.find((event) => event.event === "connected");
+  assert.ok(connected);
+  assert.equal((connected.current_model as { resolved_id: string }).resolved_id, "lc/agent_a");
+  assert.equal(sessions[0]?.options.model, "lc/agent_a");
+  const ids = (connected.available_models as AvailableModel[]).map((entry) => entry.id);
+  assert.ok(ids.indexOf("lc/agent_a") > 0, "Claude models stay on offer before the catalog ones");
+
+  const launch: Extract<BridgeCommand, { command: "create_session" }> = {
+    command: "create_session",
+    cwd: process.cwd(),
+    launch_settings: { start_model: "lc/removed" },
+  };
+  const started = Date.now();
+  assert.equal(await handleProviderCommand(launch), false, "a missing model falls back to Claude");
+  assert.ok(Date.now() - started < 1000, "a settled catalog does not wait");
+  assert.equal(launch.launch_settings.start_model, undefined, "Claude never sees start_model");
+});
+
 test("provider keys and account tokens come from the environment", async () => {
   assert.equal(providerApiKey({ kind: "librechat", model: "a" }, { LIBRECHAT_API_KEY: " k " }), "k");
   assert.equal(providerApiKey({ kind: "openai", model: "a", api_key_env: "MY_KEY" }, { MY_KEY: "x" }), "x");

@@ -264,6 +264,20 @@ fn build_session_command(params: &StartConnectionParams) -> CommandEnvelope {
     }
 }
 
+/// The saved model a new session opens on, when it is a provider model (`name/model`) and the
+/// launch chose neither a model nor a provider.
+fn saved_provider_start_model(
+    launch: &crate::agent::wire::SessionLaunchSettings,
+    saved: Option<String>,
+) -> Option<String> {
+    if launch.model.is_some() || launch.config.provider.is_some() {
+        return None;
+    }
+    saved.filter(|id| {
+        id.split_once('/').is_some_and(|(name, model)| !name.is_empty() && !model.is_empty())
+    })
+}
+
 fn log_session_connect_command_sent(params: &StartConnectionParams, command: &BridgeCommand) {
     let has_launch_overrides = !params.session_launch_settings.is_empty();
     match command {
@@ -311,7 +325,15 @@ async fn send_session_command(params: &StartConnectionParams, bridge: &mut Bridg
             );
         }
     }
-    let command = build_session_command(params);
+    let mut command = build_session_command(params);
+    if let BridgeCommand::CreateSession { launch_settings, continue_session: false, .. } =
+        &mut command.command
+    {
+        launch_settings.start_model = saved_provider_start_model(
+            launch_settings,
+            crate::app::providers::last_model(store.as_deref()),
+        );
+    }
     if let Err(err) = bridge.send(command.clone()).await {
         emit_connection_failed(
             &params.event_tx,
@@ -489,6 +511,19 @@ async fn wait_for_bridge_initialized_with_timeout(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_session_opens_on_the_saved_provider_model_unless_the_launch_chose_one() {
+        use super::saved_provider_start_model;
+        use crate::agent::wire::SessionLaunchSettings;
+        let saved = || Some("LLMTyche/qwen3".to_owned());
+        let plain = SessionLaunchSettings::default();
+        assert_eq!(saved_provider_start_model(&plain, saved()).as_deref(), Some("LLMTyche/qwen3"));
+        assert_eq!(saved_provider_start_model(&plain, Some("opus".to_owned())), None);
+        assert_eq!(saved_provider_start_model(&plain, None), None);
+        let chosen = SessionLaunchSettings { model: Some("haiku".to_owned()), ..Default::default() };
+        assert_eq!(saved_provider_start_model(&chosen, saved()), None);
+    }
+
     use super::{StartConnectionParams, bridge_event_loop};
     use crate::agent::bridge::BridgeLauncher;
     use crate::agent::client::BridgeClient;

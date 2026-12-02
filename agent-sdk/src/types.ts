@@ -781,6 +781,8 @@ export interface SessionLaunchSettings {
   name?: string;
   /** Resume under a new session ID: the initial session only, and nothing without a resume. */
   fork_session?: boolean;
+  /** The saved provider model (`name/model`) a new session opens on without starting Claude. */
+  start_model?: string;
   /** From here on, the configuration kept for every session of the process. Absolute paths. */
   provider?: ProviderConfig;
   additional_directories?: string[];

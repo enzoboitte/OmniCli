@@ -1,8 +1,8 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { SessionListEntry, SessionUpdate } from "../types.js";
+import type { AvailableModel, SessionListEntry, SessionUpdate } from "../types.js";
 import { asRecordOrNull } from "./shared.js";
 
 /**
@@ -200,4 +200,43 @@ export function mergeStoredTurns(
   }
   for (; index < pending.length; index += 1) merged.push(storedTurnUpdate(pending[index] as StoredTurn));
   return merged;
+}
+
+function claudeModelsFile(): string {
+  return path.join(historyDir(), "..", "claude-models.json");
+}
+
+/** Claude's model list, kept so a session that opens on a provider model can offer Claude too. */
+export function saveClaudeModels(models: AvailableModel[]): void {
+  if (models.length === 0) return;
+  try {
+    mkdirSync(path.dirname(claudeModelsFile()), { recursive: true });
+    writeFileSync(claudeModelsFile(), JSON.stringify(models));
+  } catch {
+    // Only the next start without Claude misses the list.
+  }
+}
+
+const CLAUDE_MODEL_ALIASES: AvailableModel[] = [
+  { id: "default", display_name: "Default (recommended)", supports_effort: true, supported_effort_levels: ["low", "medium", "high"] },
+  { id: "opus", display_name: "Opus", supports_effort: true, supported_effort_levels: ["low", "medium", "high"] },
+  { id: "sonnet", display_name: "Sonnet", supports_effort: true, supported_effort_levels: ["low", "medium", "high"] },
+  { id: "haiku", display_name: "Haiku", supports_effort: false, supported_effort_levels: [] },
+];
+
+/** The last Claude model list seen, or the model aliases Claude always accepts. */
+export function loadClaudeModels(): AvailableModel[] {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(claudeModelsFile(), "utf8"));
+    if (Array.isArray(parsed)) {
+      const models = parsed.filter(
+        (entry): entry is AvailableModel =>
+          typeof asRecordOrNull(entry)?.id === "string" && typeof asRecordOrNull(entry)?.display_name === "string",
+      );
+      if (models.length > 0) return models;
+    }
+  } catch {
+    // Use the aliases.
+  }
+  return CLAUDE_MODEL_ALIASES;
 }

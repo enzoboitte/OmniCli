@@ -81,6 +81,10 @@ pub struct SessionLaunchSettings {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork_session: bool,
+    /// The saved provider model (`name/model`) a new session opens on directly, without
+    /// starting Claude first; the bridge uses Claude when that model is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_model: Option<String>,
     /// Boxed so the session commands that carry launch settings stay small enough for
     /// clippy's `large_futures` limit in futures that hold a command across an await.
     #[serde(flatten)]
@@ -96,6 +100,7 @@ impl SessionLaunchSettings {
             && self.agent.is_none()
             && self.name.is_none()
             && !self.fork_session
+            && self.start_model.is_none()
             && self.config.is_empty()
     }
 }
@@ -1400,6 +1405,7 @@ mod tests {
             agent: Some("reviewer".to_owned()),
             name: Some("Release prep".to_owned()),
             fork_session: true,
+            start_model: None,
             config: Box::new(super::SessionConfig {
                 provider: None,
                 additional_directories: vec!["/work/shared".to_owned()],

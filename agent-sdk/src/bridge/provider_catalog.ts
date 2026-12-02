@@ -197,6 +197,33 @@ export async function catalogReady(): Promise<void> {
   } while (current !== discovery);
 }
 
+/**
+ * The catalog model `id` (`name/model`) once its provider has answered, or undefined when
+ * the provider fails, does not list it, or takes longer than `timeoutMs`.
+ */
+export function awaitCatalogModel(id: string, timeoutMs: number): Promise<CatalogModel | undefined> {
+  const name = id.slice(0, id.indexOf("/"));
+  const settled = (): CatalogModel | undefined | null => {
+    const entry = catalogEntry(name);
+    if (!entry || entry.status.state === "pending") return null;
+    return entry.models.find((model) => model.id === id);
+  };
+  const now = settled();
+  if (now !== null) return Promise.resolve(now);
+  return new Promise((resolve) => {
+    const finish = (model: CatalogModel | undefined): void => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(model);
+    };
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    const unsubscribe = onCatalogChange(() => {
+      const model = settled();
+      if (model !== null) finish(model);
+    });
+  });
+}
+
 /** Discover the auto-detected providers when the app has not configured any yet. */
 export function ensureCatalogStarted(): void {
   if (generation === 0) void rediscover();
@@ -236,7 +263,17 @@ async function discover(current: number): Promise<void> {
     models: [],
   }));
   notify();
-  const discovered = await Promise.all(endpoints.map(discoverEntry));
+  // Each provider is published as soon as it answers, so a fast one is not held by a slow one.
+  const discovered = await Promise.all(
+    endpoints.map(async (endpoint, index) => {
+      const entry = await discoverEntry(endpoint);
+      if (current === generation) {
+        entries = entries.map((existing, position) => (position === index ? entry : existing));
+        notify();
+      }
+      return entry;
+    }),
+  );
   if (current !== generation) return;
   // An auto-detected provider that is not running is simply absent.
   entries = discovered.filter((entry) => !(entry.endpoint.detected && entry.status.state === "error" && entry.endpoint.kind !== "github-copilot"));

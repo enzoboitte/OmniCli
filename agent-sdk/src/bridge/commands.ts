@@ -250,6 +250,9 @@ const PROVIDER_KINDS: ReadonlySet<string> = new Set<ProviderKind>([
   "gemini",
 ]);
 
+/** A saved Claude entry (account or API key) is a provider entry, but not a `--provider`. */
+const ENDPOINT_KINDS: ReadonlySet<string> = new Set<string>([...PROVIDER_KINDS, "anthropic"]);
+
 function optionalProviderConfig(
   record: Record<string, unknown>,
   key: string,
@@ -288,7 +291,7 @@ function parseProviderEndpoints(
     const name = expectString(parsed, "name", where);
     if (!PROVIDER_NAME.test(name)) throw new Error(`${where}.name must use letters, digits, '.', '_' or '-'`);
     const kind = expectString(parsed, "kind", where);
-    if (!PROVIDER_KINDS.has(kind)) throw new Error(`${where}.kind is unsupported: ${kind}`);
+    if (!ENDPOINT_KINDS.has(kind)) throw new Error(`${where}.kind is unsupported: ${kind}`);
     const baseUrl = optionalString(parsed, "base_url", where);
     const apiKey = optionalString(parsed, "api_key", where);
     const account = optionalString(parsed, "account", where);
@@ -324,6 +327,7 @@ function optionalLaunchSettings(
   const where = `${context}.${key}`;
   const name = optionalString(parsed, "name", where);
   const forkSession = optionalBoolean(parsed, "fork_session", where);
+  const startModel = optionalString(parsed, "start_model", where);
   const additionalDirectories = parsed.additional_directories == null
     ? []
     : expectStringArray(parsed, "additional_directories", where);
@@ -343,6 +347,7 @@ function optionalLaunchSettings(
     ...(effort !== undefined ? { effort } : {}),
     ...(name ? { name } : {}),
     ...(forkSession ? { fork_session: true } : {}),
+    ...(startModel ? { start_model: startModel } : {}),
     ...(additionalDirectories.length > 0 ? { additional_directories: additionalDirectories } : {}),
     ...(settings !== undefined ? { settings } : {}),
     ...(mcpConfigs.length > 0 ? { mcp_configs: mcpConfigs } : {}),

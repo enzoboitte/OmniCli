@@ -27,6 +27,7 @@ import {
   catalogModel,
   catalogModels,
   catalogReady,
+  awaitCatalogModel,
   cliProviderName,
   configureProviders,
   ensureCatalogStarted,
@@ -54,12 +55,15 @@ import {
   appendStoredTurn,
   copyStoredTurns,
   hasStoredTurns,
+  loadClaudeModels,
   readStoredTurns,
+  saveClaudeModels,
+  setPendingRestore,
   storedTurnUpdate,
   takePendingRestore,
   type StoredTurn,
 } from "./provider_history.js";
-import { closeAllSessions } from "./session_lifecycle.js";
+import { closeAllSessions, createSession } from "./session_lifecycle.js";
 import { handleInteractionCommand } from "./command_interactions.js";
 import {
   claudeModeState,
@@ -147,6 +151,8 @@ interface LogicalSession {
   /** Provider quotas being read for the Claude usage snapshot on its way. */
   pendingUsage?: Promise<StructuredModelUsageWindow[]>;
   closing: boolean;
+  /** Opened on the saved provider model: Claude starts with these settings once a Claude model is chosen. */
+  claudeLaunch?: SessionLaunchSettings;
 }
 
 const CLAUDE_ORIGIN = "claude";
@@ -202,6 +208,15 @@ export async function handleProviderCommand(
       ensureCatalogStarted();
       const provider = command.launch_settings.provider;
       if (command.command === "create_session" || command.command === "new_session") takePendingRestore();
+      const startModel = command.launch_settings.start_model;
+      delete command.launch_settings.start_model;
+      if (command.command === "create_session" && !provider && startModel) {
+        // Opening on the saved provider model skips starting Claude until a Claude model is chosen.
+        const model = await awaitCatalogModel(startModel, SAVED_MODEL_WAIT_MS);
+        if (model && (await startProviderSession(command.cwd, command.launch_settings, logicalSessions.size > 0, requestId, undefined, model))) {
+          return true;
+        }
+      }
       if (!provider) {
         await closeAllLogicalSessions();
         const requestedMode = command.launch_settings.permission_mode;
@@ -274,22 +289,34 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, mode
   };
 }
 
+/** How long a new session waits for the provider of the saved model before using Claude. */
+const SAVED_MODEL_WAIT_MS = 4000;
+
+/**
+ * Open a provider-only session: on `--provider`, or on `preset`, the saved model of the last
+ * session, which keeps Claude for later. Returns false when the session did not open.
+ */
 async function startProviderSession(
   cwd: string,
   launchSettings: SessionLaunchSettings,
   replacing: boolean,
   requestId: string | undefined,
   restore?: { sessionId: string; turns: StoredTurn[] },
-): Promise<void> {
-  const config = launchSettings.provider as ProviderConfig;
+  preset?: CatalogModel,
+): Promise<boolean> {
+  const config = launchSettings.provider as ProviderConfig | undefined;
   let model: CatalogModel;
-  try {
-    await setCliProvider(config);
-    await catalogReady();
-    model = initialModel(config);
-  } catch (error) {
-    failProviderStart(config, errorMessage(error), requestId);
-    return;
+  if (preset) {
+    model = preset;
+  } else {
+    try {
+      await setCliProvider(config as ProviderConfig);
+      await catalogReady();
+      model = initialModel(config as ProviderConfig);
+    } catch (error) {
+      failProviderStart(config as ProviderConfig, errorMessage(error), requestId);
+      return false;
+    }
   }
 
   const requestedMode = launchSettings.permission_mode === "bypassPermissions" ? "auto" : launchSettings.permission_mode;
@@ -297,11 +324,26 @@ async function startProviderSession(
   const session = newLogicalSession(restore?.sessionId ?? randomUUID(), cwd, false, modeId);
   const historyUpdates = restore ? restore.turns.map(storedTurnUpdate) : [];
   if (restore) seedTranscript(session, historyUpdates, restore.turns);
+  if (preset) {
+    const { provider: _provider, ...claudeLaunch } = launchSettings;
+    session.claudeLaunch = claudeLaunch;
+  }
   try {
     await openGroup(session, model);
   } catch (error) {
-    failProviderStart(config, errorMessage(error), requestId);
-    return;
+    if (preset) {
+      bridgeLogger.warn({
+        target: LOG_TARGETS.APP_SESSION,
+        eventName: "saved_model_start_failed",
+        message: "the saved provider model did not open; starting Claude",
+        outcome: "failure",
+        ...(requestId ? { requestId } : {}),
+        fields: { provider: preset.provider, model: preset.id, error_message: errorMessage(error) },
+      });
+      return false;
+    }
+    failProviderStart(config as ProviderConfig, errorMessage(error), requestId);
+    return false;
   }
 
   await closeAllSessions({ reason: "provider_session_started", requestId });
@@ -314,7 +356,7 @@ async function startProviderSession(
     outcome: "success",
     sessionId: session.sessionId,
     ...(requestId ? { requestId } : {}),
-    fields: { provider: config.kind, model: model.id },
+    fields: { provider: preset ? preset.provider : (config as ProviderConfig).kind, model: model.id },
   });
   writeEvent(
     {
@@ -331,6 +373,7 @@ async function startProviderSession(
   );
   emitSessionUpdate(session.sessionId, { type: "providers_update", providers: providerStatuses(session) });
   emitSessionUpdate(session.sessionId, { type: "available_commands_update", commands: providerCommands(cwd), source: "supportedCommands", generation: 1 });
+  return true;
 }
 
 function failProviderStart(config: ProviderConfig, message: string, requestId: string | undefined): void {
@@ -375,6 +418,42 @@ function initialModel(config: ProviderConfig): CatalogModel {
   const preferred = entry.models.find((model) => model.sdkId === "auto") ?? entry.models[0];
   if (!preferred) throw new Error("the provider has no models");
   return preferred;
+}
+
+/**
+ * A session opened on the saved provider model switches to Claude: Claude starts under the same
+ * session id, on `model`, with the conversation so far.
+ */
+async function startClaudeFor(session: LogicalSession, model: string, requestId: string | undefined): Promise<void> {
+  const launch = session.claudeLaunch ?? {};
+  logicalSessions.delete(session.sessionId);
+  await closeLogicalSession(session);
+  const turns = readStoredTurns(session.sessionId);
+  setPendingRestore(session.sessionId, turns);
+  pendingClaudeLaunch = { modeId: session.modeId };
+  bridgeLogger.info({
+    target: LOG_TARGETS.APP_SESSION,
+    eventName: "claude_started_on_demand",
+    message: "starting Claude for a Claude model chosen in a provider session",
+    outcome: "start",
+    sessionId: session.sessionId,
+    ...(requestId ? { requestId } : {}),
+    fields: { model, restored_turns: turns.length },
+  });
+  try {
+    await createSession({
+      cwd: session.cwd,
+      sessionId: session.sessionId,
+      // Claude runs Auto + Review in its default mode.
+      launchSettings: { ...launch, model, permission_mode: (isClaudeBridgeMode(session.modeId) ? "default" : session.modeId) as SessionLaunchSettings["permission_mode"] },
+      resumeUpdates: turns.map(storedTurnUpdate),
+      connectEvent: "session_replaced",
+      requestId,
+    });
+  } catch (error) {
+    takePendingRestore();
+    writeEvent({ event: "connection_failed", message: `Claude: ${errorMessage(error)}` }, requestId);
+  }
 }
 
 async function closeAllLogicalSessions(): Promise<void> {
@@ -610,6 +689,10 @@ async function handleProviderOnlyCommand(
       return;
     case "set_model": {
       const model = catalogModel(command.model);
+      if (!model && session.claudeLaunch) {
+        await startClaudeFor(session, command.model, requestId);
+        return;
+      }
       if (!model) {
         slashError(sessionId, "failed to set model: Choose an available model.", requestId);
         return;
@@ -824,6 +907,7 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
       }
     }
     session.claudeModels = event.available_models;
+    saveClaudeModels(event.available_models);
     const registered = session;
     queueMicrotask(() => emitProviders(registered));
     return { ...event, available_models: availableModels(session), mode: event.mode ? syncClaudeMode(session, event.mode) : event.mode };
@@ -867,7 +951,8 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
 
 function availableModels(session: LogicalSession): AvailableModel[] {
   const models = catalogModels().map(({ sdkId: _sdkId, provider: _provider, ...model }) => model);
-  return session.claude ? [...session.claudeModels, ...models] : models;
+  if (session.claude) return [...session.claudeModels, ...models];
+  return session.claudeLaunch ? [...loadClaudeModels(), ...models] : models;
 }
 
 function currentEntry(session: LogicalSession): CatalogEntry | undefined {
@@ -877,13 +962,14 @@ function currentEntry(session: LogicalSession): CatalogEntry | undefined {
 
 function providerStatuses(session: LogicalSession): ProviderStatus[] {
   const active = currentEntry(session)?.endpoint.name;
-  const statuses: ProviderStatus[] = session.claude
+  // A session opened on the saved provider model offers Claude, which starts once chosen.
+  const statuses: ProviderStatus[] = session.claude || session.claudeLaunch
     ? [{
         name: CLAUDE_ORIGIN,
         kind: "claude",
         label: PROVIDER_LABELS.claude,
         state: "connected",
-        model_count: session.claudeModels.length,
+        model_count: session.claude ? session.claudeModels.length : loadClaudeModels().length,
         detected: false,
         active: session.backend === "claude",
       }]
