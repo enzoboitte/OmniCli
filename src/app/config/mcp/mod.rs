@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod actions;
-mod auth;
+pub(crate) mod auth;
 mod elicitation;
 pub(crate) mod form;
 pub(crate) use form::ElicitationQueue;

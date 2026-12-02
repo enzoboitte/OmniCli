@@ -10,6 +10,7 @@ use crate::agent::events::ClientEvent;
 
 #[derive(Clone, Copy)]
 enum ClientEventFamily {
+    GithubLogin,
     Turn,
     Mcp,
     Session,
@@ -29,6 +30,7 @@ pub fn handle_client_event(app: &mut App, event: ClientEvent) {
         ClientEventFamily::Session => session::handle(app, event),
         ClientEventFamily::Subagents => crate::app::agents::apply_client_event(app, event),
         ClientEventFamily::Host => host::handle(app, event),
+        ClientEventFamily::GithubLogin => crate::app::providers_view::github_login_event(app, event),
     }
 }
 
@@ -121,5 +123,8 @@ fn client_event_family(event: &ClientEvent) -> ClientEventFamily {
         | ClientEvent::PluginsInventoryRefreshFailed { .. }
         | ClientEvent::PluginsCliActionSucceeded { .. }
         | ClientEvent::PluginsCliActionFailed { .. } => ClientEventFamily::Host,
+        ClientEvent::GithubLoginCode { .. } | ClientEvent::GithubLoginFinished { .. } => {
+            ClientEventFamily::GithubLogin
+        }
     }
 }

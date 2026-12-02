@@ -18,6 +18,7 @@ pub(crate) mod diff_view;
 mod events;
 pub(crate) mod export;
 pub(crate) mod file_index;
+pub(crate) mod github_login;
 mod focus;
 pub(crate) mod footer;
 mod git_context;

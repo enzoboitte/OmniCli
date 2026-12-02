@@ -16,7 +16,7 @@ It is also multi-provider: the same session can switch between Claude and models
 | Provider | Sign in with | API key |
 | --- | --- | --- |
 | Claude | Claude account (`claude /login`) | Optional (Anthropic API key) |
-| GitHub Copilot | One or several GitHub accounts | Optional (token) |
+| GitHub Copilot | One or several GitHub accounts (code entered on github.com/login/device) | Optional (token) |
 | OpenAI | - | Required |
 | LibreChat (OpenAI-compatible agents API) | - | Required |
 | Ollama | - | Optional |

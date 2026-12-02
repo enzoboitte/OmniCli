@@ -6,6 +6,7 @@
 
 use crate::agent::wire::ProviderKind;
 use crate::app::App;
+use crate::app::github_login::{self, DeviceCode, SignedIn};
 use crate::app::providers::{self, AuthMethod, SavedProvider, SecretUse};
 use crate::app::slash::provider_commands::{kind_label, kind_token, load_saved, store};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -68,6 +69,8 @@ pub(crate) struct ProviderForm {
     pub key: String,
     /// Account or API key, for kinds that offer both.
     pub auth: AuthMethod,
+    /// A Copilot account already signed in on github.com: saving keeps its token.
+    pub signed_in: bool,
 }
 
 impl ProviderForm {
@@ -87,13 +90,12 @@ impl ProviderForm {
             rows.push(FormRow::Auth);
         }
         let account = providers::offers_account(self.kind) && self.auth == AuthMethod::Account;
-        // Claude has no target; a Copilot account has a login, a Copilot token has none.
-        if self.kind != ProviderKind::Anthropic
-            && (self.kind != ProviderKind::GithubCopilot || account)
-        {
+        // Claude has no target; a Copilot account gets its login and token from github.com.
+        if !matches!(self.kind, ProviderKind::Anthropic | ProviderKind::GithubCopilot) {
             rows.push(FormRow::Target);
         }
-        if self.saved().secret_use() != SecretUse::Unused {
+        let github_account = self.kind == ProviderKind::GithubCopilot && account;
+        if self.saved().secret_use() != SecretUse::Unused && !github_account {
             rows.push(FormRow::Key);
         }
         rows.push(FormRow::Save);
@@ -114,11 +116,16 @@ impl ProviderForm {
 
     pub(crate) fn auth_choice_label(&self) -> &'static str {
         match (self.kind, self.auth) {
-            (ProviderKind::GithubCopilot, AuthMethod::Account) => "GitHub account",
+            (ProviderKind::GithubCopilot, AuthMethod::Account) => "GitHub account (github.com)",
             (ProviderKind::GithubCopilot, AuthMethod::ApiKey) => "GitHub token",
             (_, AuthMethod::Account) => "Claude account (subscription)",
             (_, AuthMethod::ApiKey) => "Anthropic API key",
         }
+    }
+
+    /// Saving signs in on github.com first: a Copilot account without its token yet.
+    pub(crate) fn needs_github_login(&self) -> bool {
+        self.kind == ProviderKind::GithubCopilot && self.auth == AuthMethod::Account && !self.signed_in
     }
 
     fn toggle_auth(&mut self) {
@@ -177,7 +184,11 @@ pub(crate) enum Screen {
     Kinds,
     Form(ProviderForm),
     ConfirmRemove(ProviderForm),
+    /// Waiting for the code typed on github.com/login/device.
+    GithubLogin { form: ProviderForm, code: Option<DeviceCode>, attempt: u64 },
 }
+
+pub(crate) const GITHUB_LOGIN_ACTIONS: [&str; 2] = ["Open the page again", "Cancel"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProvidersView {
@@ -244,6 +255,7 @@ fn row_count(app: &App, view: &ProvidersView) -> usize {
         Screen::Kinds => KINDS.len() + 1,
         Screen::Form(form) => form.rows().len(),
         Screen::ConfirmRemove(_) => 2,
+        Screen::GithubLogin { .. } => GITHUB_LOGIN_ACTIONS.len(),
     }
 }
 
@@ -277,6 +289,10 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
                     return;
                 }
                 Screen::ConfirmRemove(form) => set_screen(&mut view, Screen::Form(form)),
+                Screen::GithubLogin { form, .. } => {
+                    github_login::cancel();
+                    set_screen(&mut view, Screen::Form(form));
+                }
                 Screen::Kinds | Screen::Form(_) => set_screen(&mut view, Screen::List),
             }
             view.message = None;
@@ -363,6 +379,7 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
                     target: String::new(),
                     key: String::new(),
                     auth: AuthMethod::Account,
+                    signed_in: false,
                 };
                 set_screen(view, Screen::Form(form));
             }
@@ -377,6 +394,16 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
                     form.toggle_auth();
                 }
             }
+            Some(FormRow::Save) if form.needs_github_login() => {
+                match check_name(app, &form) {
+                    Ok(()) => {
+                        let attempt = github_login::start(app);
+                        set_screen(view, Screen::GithubLogin { form, code: None, attempt });
+                        view.message = Some(("Asking GitHub for a login code...".to_owned(), false));
+                    }
+                    Err(error) => view.message = Some((error, true)),
+                }
+            }
             Some(FormRow::Save) => match save(app, &form) {
                 Ok(message) => {
                     set_screen(view, Screen::List);
@@ -387,6 +414,7 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
             Some(FormRow::Remove) => set_screen(view, Screen::ConfirmRemove(form)),
             Some(FormRow::Cancel) | None => set_screen(view, Screen::List),
         },
+        Screen::GithubLogin { form, code, .. } => github_login_action(view, form, code),
         Screen::ConfirmRemove(form) => {
             if view.selected == 0 {
                 let name = form.editing.clone().unwrap_or_default();
@@ -402,6 +430,17 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
         }
     }
     true
+}
+
+fn github_login_action(view: &mut ProvidersView, form: ProviderForm, code: Option<DeviceCode>) {
+    if view.selected == 0 {
+        if let Some(code) = code {
+            show_code(view, &code);
+        }
+    } else {
+        github_login::cancel();
+        set_screen(view, Screen::Form(form));
+    }
 }
 
 fn on_auth_row(view: &ProvidersView) -> bool {
@@ -422,6 +461,9 @@ fn edit_form(provider: SavedProvider) -> ProviderForm {
     ProviderForm {
         kind: provider.kind,
         target: provider.account.or(provider.base_url).unwrap_or_default(),
+        signed_in: provider.kind == ProviderKind::GithubCopilot
+            && provider.auth == Some(AuthMethod::Account)
+            && providers::has_secret(&provider.name),
         editing: Some(provider.name.clone()),
         name: provider.name,
         key: String::new(),
@@ -442,16 +484,101 @@ fn suggested_name(app: &App, kind: ProviderKind) -> String {
     (2..1000).map(|index| format!("{base}-{index}")).find(|name| !taken(name)).unwrap_or_default()
 }
 
-fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
-    let name = form.name.trim().to_owned();
-    providers::validate_name(&name).map_err(|error| format!("Invalid name: {error}."))?;
-    let store = store(app);
-    let mut saved = providers::load(store.as_deref());
-    if form.editing.is_none() && saved.iter().any(|p| p.name == name) {
+fn check_name(app: &App, form: &ProviderForm) -> Result<(), String> {
+    let name = form.name.trim();
+    providers::validate_name(name).map_err(|error| format!("Invalid name: {error}."))?;
+    if form.editing.is_none() && load_saved(app).iter().any(|p| p.name == name) {
         return Err(format!("`{name}` already exists. Choose another name."));
     }
+    Ok(())
+}
+
+pub(crate) fn github_login_event(app: &mut App, event: crate::agent::events::ClientEvent) {
+    use crate::agent::events::ClientEvent;
+    match event {
+        ClientEvent::GithubLoginCode { attempt, code } => github_login_code(app, attempt, code),
+        ClientEvent::GithubLoginFinished { attempt, result } => {
+            github_login_finished(app, attempt, result);
+        }
+        _ => {}
+    }
+}
+
+/// GitHub gave the login code: open the page and show the code.
+fn github_login_code(app: &mut App, attempt: u64, code: DeviceCode) {
+    let Some(view) = app.providers_view.as_mut() else { return };
+    if !matches!(&view.screen, Screen::GithubLogin { attempt: current, .. } if *current == attempt) {
+        return;
+    }
+    show_code(view, &code);
+    if let Screen::GithubLogin { code: slot, .. } = &mut view.screen {
+        *slot = Some(code);
+    }
+}
+
+fn show_code(view: &mut ProvidersView, code: &DeviceCode) {
+    let opened = crate::app::config::mcp::auth::open_url_in_browser(&code.verification_uri).is_ok();
+    let copied = crate::app::clipboard::copy_text(&code.user_code).is_ok();
+    view.message = Some((
+        match (opened, copied) {
+            (true, true) => "Browser opened, code copied: paste it on the GitHub page.".to_owned(),
+            (true, false) => "Browser opened: type the code on the GitHub page.".to_owned(),
+            (false, _) => format!("Open {} and type the code.", code.verification_uri),
+        },
+        false,
+    ));
+}
+
+/// The device login ended: save the account with its token, or go back to the form.
+fn github_login_finished(app: &mut App, attempt: u64, result: Result<SignedIn, String>) {
+    let Some(mut view) = app.providers_view.take() else { return };
+    let Screen::GithubLogin { form, attempt: current, .. } = view.screen.clone() else {
+        app.providers_view = Some(view);
+        return;
+    };
+    if current != attempt {
+        app.providers_view = Some(view);
+        return;
+    }
+    match result {
+        Ok(signed_in) => {
+            let name = form.name.trim().to_owned();
+            let form = ProviderForm { target: signed_in.login.clone(), signed_in: true, ..form };
+            let outcome = providers::set_secret(&name, &signed_in.token)
+                .map_err(|error| format!("Token not saved: {error}."))
+                .and_then(|()| save(app, &form));
+            match outcome {
+                Ok(message) => {
+                    set_screen(&mut view, Screen::List);
+                    view.message = Some((format!("Signed in as {}. {message}", signed_in.login), false));
+                }
+                Err(error) => {
+                    set_screen(&mut view, Screen::Form(form));
+                    view.message = Some((error, true));
+                }
+            }
+        }
+        Err(error) => {
+            set_screen(&mut view, Screen::Form(form));
+            view.message = Some((format!("GitHub login failed: {error}."), true));
+        }
+    }
+    app.providers_view = Some(view);
+}
+
+fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
+    check_name(app, form)?;
+    let name = form.name.trim().to_owned();
+    let store = store(app);
+    let mut saved = providers::load(store.as_deref());
     let rows = form.rows();
-    let target = if rows.contains(&FormRow::Target) { form.target.trim() } else { "" };
+    let github_account =
+        form.kind == ProviderKind::GithubCopilot && form.auth == AuthMethod::Account;
+    let target = if rows.contains(&FormRow::Target) || github_account {
+        form.target.trim()
+    } else {
+        ""
+    };
     let target = if target.is_empty() {
         (form.kind == ProviderKind::LibreChat).then(|| DEFAULT_LIBRECHAT_URL.to_owned())
     } else {
@@ -606,6 +733,7 @@ mod tests {
             target: String::new(),
             key: String::new(),
             auth: AuthMethod::Account,
+            signed_in: false,
         };
         assert!(save(&mut app, &form).unwrap_err().contains("API key"));
         assert!(load_saved(&app).is_empty());
@@ -619,6 +747,7 @@ mod tests {
             target: String::new(),
             key: String::new(),
             auth,
+            signed_in: false,
         }
     }
 
@@ -628,7 +757,7 @@ mod tests {
         use FormRow::{Auth, Cancel, Key, Name, Save, Target};
         assert_eq!(
             form(ProviderKind::GithubCopilot, AuthMethod::Account).rows(),
-            [Name, Auth, Target, Save, Cancel]
+            [Name, Auth, Save, Cancel]
         );
         assert_eq!(
             form(ProviderKind::GithubCopilot, AuthMethod::ApiKey).rows(),
@@ -662,5 +791,34 @@ mod tests {
         assert_eq!(saved[0].auth, Some(AuthMethod::Account));
         assert_eq!(saved[1].auth, None);
         assert_eq!(saved[1].secret_use(), SecretUse::Optional);
+    }
+
+    #[test]
+    fn a_copilot_account_signs_in_on_github_and_a_failed_login_returns_to_the_form() {
+        let (mut app, _rx) = app_with_connection();
+        let mut account = form(ProviderKind::GithubCopilot, AuthMethod::Account);
+        assert!(account.needs_github_login());
+        account.signed_in = true;
+        assert!(!account.needs_github_login(), "a stored token is kept");
+        account.signed_in = false;
+
+        let login = |attempt| ProvidersView {
+            screen: Screen::GithubLogin { form: account.clone(), code: None, attempt },
+            selected: 0,
+            message: None,
+        };
+        app.providers_view = Some(login(7));
+        github_login_finished(&mut app, 6, Err("late".into()));
+        assert!(matches!(app.providers_view.as_ref().unwrap().screen, Screen::GithubLogin { .. }));
+
+        github_login_finished(&mut app, 7, Err("the login was denied on GitHub".into()));
+        let view = app.providers_view.as_ref().unwrap();
+        assert_eq!(view.screen, Screen::Form(account.clone()));
+        let (message, is_error) = view.message.clone().unwrap();
+        assert!(is_error && message.contains("denied"));
+
+        app.providers_view = Some(login(github_login::start_for_tests()));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.providers_view.as_ref().unwrap().screen, Screen::Form(account));
     }
 }

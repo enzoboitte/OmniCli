@@ -3,8 +3,10 @@
 //! Full-screen `/providers` view, laid out like `/config`.
 
 use crate::app::App;
+use crate::app::github_login::DeviceCode;
 use crate::app::providers_view::{
-    FormRow, KINDS, LIST_ACTIONS, ProviderForm, ProviderRow, ProvidersView, Screen, rows,
+    FormRow, GITHUB_LOGIN_ACTIONS, KINDS, LIST_ACTIONS, ProviderForm, ProviderRow, ProvidersView,
+    Screen, rows,
 };
 use crate::app::slash::provider_commands::kind_label;
 use crate::ui::config::common::{help_style, selection_line, title_style};
@@ -49,6 +51,7 @@ pub(crate) fn render(frame: &mut Frame, app: &App) {
         Screen::Kinds => kinds_lines(view),
         Screen::Form(form) => form_lines(form, view.selected),
         Screen::ConfirmRemove(form) => confirm_lines(form, view.selected),
+        Screen::GithubLogin { code, .. } => github_login_lines(code.as_ref(), view.selected),
     };
     let height = usize::from(chunks[2].height);
     let scroll = (selected_line + 1).saturating_sub(height);
@@ -82,6 +85,7 @@ fn header(view: &ProvidersView) -> Line<'static> {
         Screen::ConfirmRemove(form) => {
             format!("Remove {}", form.editing.as_deref().unwrap_or_default())
         }
+        Screen::GithubLogin { form, .. } => format!("Sign in {} on GitHub", form.name.trim()),
     };
     Line::from(vec![
         Span::styled(
@@ -97,6 +101,7 @@ fn help_text(view: &ProvidersView) -> &'static str {
     match &view.screen {
         Screen::List => "Up/Down select  Enter open  Esc close",
         Screen::Kinds | Screen::ConfirmRemove(_) => "Up/Down select  Enter confirm  Esc back",
+        Screen::GithubLogin { .. } => "Up/Down select  Enter confirm  Esc cancel the login",
         Screen::Form(_) => "Type to edit  Up/Down/Tab move  Enter next or confirm  Esc back",
     }
 }
@@ -300,6 +305,42 @@ fn form_lines(form: &ProviderForm, selected: usize) -> (Vec<Line<'static>>, usiz
         lines.push(selection_line(Line::from(Span::styled(label, style)), is_selected));
     }
     (lines, selected_line)
+}
+
+fn github_login_lines(code: Option<&DeviceCode>, selected: usize) -> (Vec<Line<'static>>, usize) {
+    let mut lines = vec![section("GitHub Copilot account"), Line::default()];
+    match code {
+        Some(code) => {
+            lines.push(Line::from(vec![
+                Span::raw("1. Open  "),
+                Span::styled(code.verification_uri.clone(), Style::default().fg(Color::Cyan)),
+                Span::styled("  (with the account signed in on github.com)", dim()),
+            ]));
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                Span::raw("2. Enter the code  "),
+                Span::styled(
+                    format!(" {} ", code.user_code),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(theme::RUST_ORANGE)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(
+                "3. Authorize the app: this view saves the account once GitHub confirms.",
+                dim(),
+            )));
+        }
+        None => lines.push(Line::from(Span::styled("Asking GitHub for a code...", dim()))),
+    }
+    lines.push(Line::default());
+    let first = lines.len();
+    for (index, label) in GITHUB_LOGIN_ACTIONS.iter().enumerate() {
+        lines.push(selection_line(Line::from(*label), index == selected));
+    }
+    (lines, first + selected)
 }
 
 fn confirm_lines(form: &ProviderForm, selected: usize) -> (Vec<Line<'static>>, usize) {

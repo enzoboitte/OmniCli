@@ -59,9 +59,9 @@ impl SavedProvider {
             | (ProviderKind::GithubCopilot | ProviderKind::Anthropic, Some(AuthMethod::ApiKey)) => {
                 SecretUse::Required
             }
-            (ProviderKind::Anthropic, _)
-            | (ProviderKind::GithubCopilot, Some(AuthMethod::Account)) => SecretUse::Unused,
-            // Local servers rarely need a key; Copilot entries saved before the choice may hold a token.
+            (ProviderKind::Anthropic, _) => SecretUse::Unused,
+            // A Copilot account holds the token of its GitHub login; local servers rarely need a
+            // key; Copilot entries saved before the choice may hold a token.
             (ProviderKind::Ollama | ProviderKind::LlamaCpp | ProviderKind::GithubCopilot, _) => {
                 SecretUse::Optional
             }

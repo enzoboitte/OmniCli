@@ -210,6 +210,13 @@ pub enum ClientEvent {
     SessionsListed { sessions: Vec<crate::agent::types::SessionListEntry> },
     /// Background app update check completed with current release metadata.
     UpdateCheckCompleted { result: crate::app::settings::UpdateCheckResult },
+    /// GitHub gave the code of a Copilot device login.
+    GithubLoginCode { attempt: u64, code: crate::app::github_login::DeviceCode },
+    /// A Copilot device login ended.
+    GithubLoginFinished {
+        attempt: u64,
+        result: Result<crate::app::github_login::SignedIn, String>,
+    },
     /// Startup Claude Code status check detected degraded/outage conditions.
     ServiceStatus { severity: ServiceStatusSeverity, message: String },
     /// /login completed via `claude auth login` -- credentials stored, ready to start a session.
@@ -343,6 +350,8 @@ impl ClientEvent {
             | Self::SessionsListed { .. }
             | Self::RewindTargetsReceived { .. }
             | Self::UpdateCheckCompleted { .. }
+            | Self::GithubLoginCode { .. }
+            | Self::GithubLoginFinished { .. }
             | Self::ServiceStatus { .. }
             | Self::AuthCompleted { .. }
             | Self::LogoutCompleted
