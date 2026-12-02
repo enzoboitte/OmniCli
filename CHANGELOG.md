@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.17.1] - 2026-12-02 [Changes][v0.17.1]
+
+### Fixes
+
+- **Worker inspection**: Scroll only the inspected worker history with the wheel, `Shift+Up`/`Shift+Down` and `Page Up`/`Page Down`, and switch workers with `Up`/`Down`.
+
+### Documentation
+
+- **README**: Document execution modes, the agent mode and worker inspection.
+
 ## [0.17.0] - 2026-12-02 [Changes][v0.17.0]
 
 ### Features
@@ -1066,6 +1076,7 @@ Performance optimization was a major release theme across recent commits:
   - `PromptResponse.usage` is `None`
 - Session resume (`--resume`) is blocked on an upstream adapter release that contains a Windows path encoding fix
 
+[v0.17.1]: https://github.com/enzoboitte/OmniCli/compare/v0.17.0...v0.17.1
 [v0.17.0]: https://github.com/enzoboitte/OmniCli/compare/v0.16.4...v0.17.0
 [v0.16.4]: https://github.com/srothgan/claude-code-rust/compare/v0.16.3...v0.16.4
 [v0.16.3]: https://github.com/srothgan/claude-code-rust/compare/v0.16.2...v0.16.3

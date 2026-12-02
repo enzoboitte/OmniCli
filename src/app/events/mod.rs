@@ -298,12 +298,16 @@ fn dispatch_mouse_by_view(app: &mut App, mouse: crossterm::event::MouseEvent) {
             app.paste.clear_active_session();
             match mouse.kind {
                 crossterm::event::MouseEventKind::ScrollUp => {
-                    app.chat_selection = None;
-                    app.chat_render.viewport.scroll(-3);
+                    if !super::agent_view::scroll_inspection(app, -3) {
+                        app.chat_selection = None;
+                        app.chat_render.viewport.scroll(-3);
+                    }
                 }
                 crossterm::event::MouseEventKind::ScrollDown => {
-                    app.chat_selection = None;
-                    app.chat_render.viewport.scroll(3);
+                    if !super::agent_view::scroll_inspection(app, 3) {
+                        app.chat_selection = None;
+                        app.chat_render.viewport.scroll(3);
+                    }
                 }
                 crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                     if app.chat_render.viewport.is_reading()

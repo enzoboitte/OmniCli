@@ -264,7 +264,7 @@ pub(crate) fn blocked_input_lines(
                     Style::default().fg(theme::AGENT_ACCENT),
                 ),
                 Span::styled(
-                    " \u{b7} Esc/q back \u{b7} \u{2191}\u{2193} PgUp/PgDn scroll \u{b7} \u{2190}\u{2192} other task",
+                    " \u{b7} Esc/q back \u{b7} \u{2191}\u{2193} other task \u{b7} Shift+\u{2191}\u{2193} PgUp/PgDn wheel scroll",
                     Style::default().fg(theme::DIM),
                 ),
             ])]

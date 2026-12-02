@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/ins
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1' | iex"
 ```
 
-Pin a version with `OMNICLI_RELEASE=v0.16.4` (or `--release v0.16.4` / `-Release v0.16.4`). Omni Code CLI is not published to npm.
+Pin a version with `OMNICLI_RELEASE=v0.17.1` (or `--release v0.17.1` / `-Release v0.17.1`). Omni Code CLI is not published to npm.
 
 ### Build from source
 
@@ -67,8 +67,8 @@ Use the release build for daily use: it starts and renders noticeably faster tha
 
 ### Publishing a release (maintainers)
 
-1. Set the new version in `Cargo.toml` (for example `0.16.5`) and commit it.
-2. Push a matching tag: `git tag v0.16.5 && git push origin v0.16.5`.
+1. Set the new version in `Cargo.toml` (for example `0.17.2`) and commit it.
+2. Push a matching tag: `git tag v0.17.2 && git push origin v0.17.2`.
 3. The [Release workflow](.github/workflows/release.yml) builds every platform, creates the GitHub Release with its archives and `SHA256SUMS`, then checks the install scripts against it. It can also be started by hand from the Actions tab.
 
 The install commands above work as soon as the first release is published.
@@ -82,6 +82,7 @@ omnicli
 omnicli --model opus --permission-mode plan "Review this project"
 omnicli --continue
 omnicli --provider ollama --provider-model llama3.1
+omnicli --provider llama-cpp --mode agent "Add a /health route with tests"
 ```
 
 Inside the app:
@@ -89,6 +90,8 @@ Inside the app:
 - `/providers` adds, signs in to and removes providers (accounts or API keys).
 - `/model` lists the models of every connected provider; the last model you picked is used again at the next start.
 - `Shift+Tab` cycles the permission modes, including while a reply is streaming: Default, Accept edits, Plan, Auto (runs without asking) and Auto + Review (a second model approves or refuses each action from the context).
+- `/mode classic` / `/mode agent` (or `Ctrl+T`) switches the execution mode for provider models; `--mode` sets it at startup.
+- In agent mode, `Up`/`Down` on an empty input select a task, `Enter` opens its worker history read-only (`Up`/`Down` change worker, `Shift+Up`/`Shift+Down`, `Page Up`/`Page Down` or the wheel scroll it), and `Esc` or `q` returns.
 - Click and drag over the conversation to select it; `Ctrl+C` copies the selection instead of quitting.
 
 Follow [Your first session](https://enzoboitte.github.io/OmniCli/usage.html) for a complete walkthrough. See the [CLI reference](https://enzoboitte.github.io/OmniCli/cli.html) for startup flags, shell completions and man pages.
@@ -120,6 +123,7 @@ It is not a feature-for-feature copy of Claude Code. Some stock features are una
 
 - **Multiple providers:** Claude, GitHub Copilot (several accounts), OpenAI, LibreChat, Ollama and llama.cpp in the same session, with streaming replies and an activity line that shows whether the model is thinking, writing a tool call, running a command or answering.
 - **Core Claude Code workflow:** tool calls, inline edit diffs, permission prompts, plan mode, subagents and background tasks, MCP authorization, skills and SDK slash commands.
+- **Agent mode for local models:** a read-only orchestrator splits each request into a Todo of micro-tasks with `depends_on` prerequisites, runs isolated workers in parallel (`agentMode.maxParallelAgents`, default `3`, in `/config`), validates each task and ends with one summary, shown in a live split view with per-worker inspection.
 - **Session tools:** a searchable `/resume` picker with forking, `/rewind`, `/compact`, `/export` to Markdown, and `/btw` side questions while a turn runs.
 - **Fullscreen views when you want them:** a Git diff viewer (`/diff`), subagent view (`/agents`), settings (`/config`), status, usage and help. These open on demand and close back to the inline chat.
 - **Supportability:** `omnicli doctor`, redacted debug bundles, shell completions and man pages.

@@ -1130,9 +1130,38 @@ fn enter_opens_a_read_only_worker_inspection_that_esc_and_q_close() {
     assert!(app.input.is_empty(), "the inspection takes no input");
     assert!(commands(&mut rx).is_empty(), "nothing is sent to the inspected worker");
 
-    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Down);
     assert_eq!(inspected(&app).as_deref(), Some("t2"));
     assert_eq!(app.session_runtime.agent_selected_task, Some(1), "the selection follows");
+    key(&mut app, KeyCode::Up);
+    assert_eq!(inspected(&app).as_deref(), Some("t1"));
+    assert_eq!(app.session_runtime.agent_selected_task, Some(0));
+    key(&mut app, KeyCode::Up);
+    assert_eq!(inspected(&app).as_deref(), Some("t1"), "the first task stays inspected");
+
+    // Modified arrows, pages and the wheel scroll the inspected history, never the chat.
+    app.session_runtime.agent_workers.inspection.as_mut().expect("open").max_scroll_top = 50;
+    let scroll_top = |app: &App| app.session_runtime.agent_workers.inspection.as_ref()?.scroll_top;
+    handle_terminal_event(&mut app, Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)));
+    assert_eq!(scroll_top(&app), Some(49));
+    key(&mut app, KeyCode::PageUp);
+    assert!(scroll_top(&app).is_some_and(|top| top < 49));
+    let before_wheel = scroll_top(&app).expect("scrolled");
+    handle_terminal_event(
+        &mut app,
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(scroll_top(&app), Some(before_wheel.saturating_sub(3)));
+    assert_eq!(inspected(&app).as_deref(), Some("t1"), "scrolling keeps the worker");
+    assert!(!app.chat_render.viewport.is_reading(), "the conversation did not scroll");
+    key(&mut app, KeyCode::Down);
+    assert_eq!(inspected(&app).as_deref(), Some("t2"));
+    assert_eq!(app.session_runtime.agent_selected_task, Some(1));
 
     key(&mut app, KeyCode::Esc);
     assert_eq!(inspected(&app), None);

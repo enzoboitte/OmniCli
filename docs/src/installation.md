@@ -44,11 +44,11 @@ The first command should print the installed version. Review any failed doctor c
 Use `OMNICLI_RELEASE` to install a specific release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | OMNICLI_RELEASE=v0.16.4 sh
+curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | OMNICLI_RELEASE=v0.17.1 sh
 ```
 
 ```powershell
-$env:OMNICLI_RELEASE = "v0.16.4"
+$env:OMNICLI_RELEASE = "v0.17.1"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1' | iex"
 ```
 
@@ -65,11 +65,11 @@ When the selected version is already installed, an interactive installation asks
 Use `--yes` or `-Yes` to approve an intentional same-version reinstall, for example to repair an installation:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | sh -s -- --release v0.16.4 --yes
+curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | sh -s -- --release v0.17.1 --yes
 ```
 
 ```powershell
-.\install.ps1 -Release v0.16.4 -Yes
+.\install.ps1 -Release v0.17.1 -Yes
 ```
 
 Update mode always treats an already-installed selected version as a successful no-op, even though update mode otherwise runs non-interactively. With the default `latest` selection, the installer must first request GitHub Release metadata to resolve the release tag; the same-version guard still runs before downloading `SHA256SUMS` or the release archive.
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 If you download the script first, PowerShell flags are also available:
 
 ```powershell
-.\install.ps1 -Release v0.16.4 -InstallDir "$env:LOCALAPPDATA\Programs\omnicli" -NoModifyPath
+.\install.ps1 -Release v0.17.1 -InstallDir "$env:LOCALAPPDATA\Programs\omnicli" -NoModifyPath
 ```
 
 Other PowerShell flags available when the script is downloaded first:

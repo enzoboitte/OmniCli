@@ -175,22 +175,34 @@ pub(crate) fn handle_inspection_key(app: &mut App, key: KeyEvent) -> Option<KeyO
             app.session_runtime.agent_workers.inspection = None;
         }
         KeyCode::Char('c' | 'C') if ctrl => app.session_runtime.agent_workers.inspection = None,
+        // Plain arrows switch the inspected worker; any modifier keeps them for the history.
+        KeyCode::Up | KeyCode::Down if key.modifiers.is_empty() => {
+            if !step_inspected_task(app, key.code == KeyCode::Down) {
+                return Some(KeyOutcome::Handled(false));
+            }
+        }
         KeyCode::Up => inspection.scroll_by(-1),
         KeyCode::Down => inspection.scroll_by(1),
         KeyCode::PageUp => inspection.scroll_by(-page),
         KeyCode::PageDown => inspection.scroll_by(page),
         KeyCode::Home => inspection.scroll_by(isize::MIN),
         KeyCode::End => inspection.scroll_top = None,
-        KeyCode::Left | KeyCode::Right => {
-            if !step_inspected_task(app, key.code == KeyCode::Right) {
-                return Some(KeyOutcome::Handled(false));
-            }
-        }
         _ if ctrl || key.modifiers.contains(KeyModifiers::ALT) => return None,
         _ => return Some(KeyOutcome::Handled(false)),
     }
     app.invalidate_layout(InvalidationLevel::Global);
     Some(KeyOutcome::Handled(true))
+}
+
+/// Scroll the open inspection by `delta` rows. Returns `false` when no inspection is open,
+/// leaving the scroll to the conversation.
+pub(crate) fn scroll_inspection(app: &mut App, delta: isize) -> bool {
+    let Some(inspection) = app.session_runtime.agent_workers.inspection.as_mut() else {
+        return false;
+    };
+    inspection.scroll_by(delta);
+    app.invalidate_layout(InvalidationLevel::Global);
+    true
 }
 
 /// Inspect the previous or next task, stopping at either end.
