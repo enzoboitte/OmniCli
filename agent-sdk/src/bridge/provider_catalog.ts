@@ -25,6 +25,11 @@ export interface ResolvedEndpoint {
   /** GitHub login (github-copilot), or undefined for the account the Copilot CLI is signed in with. */
   account?: string;
   token?: string;
+  /**
+   * The Copilot API base URL when the Copilot runtime offers this account no model: its
+   * models are then served straight from the API, as an OpenAI-compatible provider.
+   */
+  copilotApi?: string;
   detected: boolean;
   /** Why the endpoint could not be resolved (missing key or token). */
   error?: string;
@@ -90,7 +95,7 @@ export interface ProviderUserInputResponse {
 /** The runtime that serves provider models; the Copilot SDK in production, a fake in tests. */
 export interface ProviderBackend {
   /** The signed-in login and models of a Copilot identity; throws when it cannot serve models. */
-  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string; efforts?: string[] }> }>;
+  copilotModels(endpoint: ResolvedEndpoint): Promise<{ login: string; models: Array<{ id: string; name: string; efforts?: string[] }>; api?: string }>;
   /** The models of an OpenAI-compatible endpoint; throws when it is unreachable or refuses the key. */
   byokModels(endpoint: ResolvedEndpoint): Promise<AvailableModel[]>;
   openSession(options: OpenSessionOptions): Promise<ProviderSessionHandle>;
@@ -309,14 +314,15 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
   try {
     if (endpoint.error) throw new Error(endpoint.error);
     if (endpoint.kind === "github-copilot") {
-      const { login, models } = await backend.copilotModels(endpoint);
-      const resolved = { ...endpoint, account: endpoint.account ?? login };
+      const { login, models, api } = await backend.copilotModels(endpoint);
+      const resolved = { ...endpoint, account: endpoint.account ?? login, ...(api ? { copilotApi: api } : {}) };
       const catalog = models.map((model): CatalogModel => ({
         id: `${endpoint.name}/${model.id}`,
-        sdkId: model.id,
+        // Models of the direct API are served as an inference provider named after the entry.
+        sdkId: api ? `${endpoint.name}/${model.id}` : model.id,
         provider: endpoint.name,
         display_name: model.name || model.id,
-        description: `${PROVIDER_LABELS[endpoint.kind]} (${login})`,
+        description: `${PROVIDER_LABELS[endpoint.kind]} (${login}${api ? ", direct API" : ""})`,
         ...effortSupport(model.efforts ?? []),
       }));
       return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
@@ -528,6 +534,50 @@ async function listOpenAiModels(baseUrl: string, apiKey: string | undefined, tim
   });
 }
 
+export const COPILOT_API_HEADERS = { "Copilot-Integration-Id": "copilot-developer-cli" } as const;
+
+/** The chat models the Copilot API really serves to a token: the listed ones that answer a probe. */
+async function copilotDirectModels(token: string): Promise<{ api: string; models: Array<{ id: string; name: string }> }> {
+  const headers = { Authorization: `Bearer ${token}`, "User-Agent": "omnicli", ...COPILOT_API_HEADERS };
+  const user = asRecordOrNull(await (await fetch("https://api.github.com/copilot_internal/user", {
+    headers: { Authorization: `token ${token}`, "User-Agent": "omnicli" },
+    signal: AbortSignal.timeout(10_000),
+  })).json().catch(() => null));
+  const endpoints = asRecordOrNull(user?.endpoints);
+  const api = (typeof endpoints?.api === "string" ? endpoints.api : "https://api.githubcopilot.com").replace(/\/+$/, "");
+  const response = await fetch(`${api}/models`, { headers, signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`GET /models failed (HTTP ${response.status})`);
+  const body = asRecordOrNull(await response.json());
+  const candidates = (Array.isArray(body?.data) ? body.data : []).flatMap((entry) => {
+    const model = asRecordOrNull(entry);
+    const capabilities = asRecordOrNull(model?.capabilities);
+    const supports = asRecordOrNull(capabilities?.supports);
+    const policy = asRecordOrNull(model?.policy);
+    const endpointsList = Array.isArray(model?.supported_endpoints) ? model.supported_endpoints : undefined;
+    const id = typeof model?.id === "string" ? model.id : undefined;
+    if (!id || capabilities?.type !== "chat" || supports?.tool_calls !== true) return [];
+    // Dated snapshots, internal search models and legacy previews duplicate the useful ones.
+    if (policy?.state === "disabled" || /-\d{4}(-\d{2}-\d{2})?$|^copilot-|^gpt-3\.5|preview/.test(id)) return [];
+    if (endpointsList && !endpointsList.includes("/chat/completions")) return [];
+    return [{ id, name: typeof model?.name === "string" && model.name ? model.name : id }];
+  });
+  const served = await Promise.all(candidates.map(async (model) => {
+    try {
+      const probe = await fetch(`${api}/chat/completions`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: model.id, messages: [{ role: "user", content: "ok" }], max_tokens: 1 }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      await probe.body?.cancel();
+      return probe.ok ? model : undefined;
+    } catch {
+      return undefined;
+    }
+  }));
+  return { api, models: served.filter((model): model is { id: string; name: string } => model !== undefined) };
+}
+
 function createCopilotBackend(): ProviderBackend {
   const clients = new Map<string, Promise<CopilotClient>>();
 
@@ -568,10 +618,13 @@ function createCopilotBackend(): ProviderBackend {
         name: model.name,
         efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
       }));
-      if (models.length === 0 && endpoint.token?.startsWith("ghu_")) {
-        throw new Error("this sign-in token lists no Copilot model: remove the account and sign in again from /providers");
-      }
-      return { login: auth.login ?? endpoint.account ?? "GitHub", models };
+      const login = auth.login ?? endpoint.account ?? "GitHub";
+      if (models.length > 0 || !endpoint.token) return { login, models };
+      // Some plans (Copilot for students) get no model in the runtime picker while the API
+      // still serves part of them: offer those through the API.
+      const direct = await copilotDirectModels(endpoint.token);
+      if (direct.models.length === 0) throw new Error(`GitHub offers no usable Copilot model to "${login}"`);
+      return { login, ...direct };
     },
     async copilotQuota(endpoint) {
       const instance = await client(endpoint.token);
@@ -607,14 +660,23 @@ function createCopilotBackend(): ProviderBackend {
         ...(options.byok.length > 0
           ? {
               inference: {
-                providers: options.byok.map(({ endpoint }) => ({
-                  name: endpoint.name,
-                  type: "openai",
-                  baseUrl: endpoint.baseUrl,
-                  // Chat Completions drops tool definitions on LibreChat's Agents API; Responses keeps them.
-                  wireApi: endpoint.kind === "openai" || endpoint.kind === "librechat" ? "responses" : "completions",
-                  ...(endpoint.apiKey ? { bearerToken: endpoint.apiKey } : { apiKey: "local" }),
-                })),
+                providers: options.byok.map(({ endpoint }) => endpoint.copilotApi
+                  ? {
+                      name: endpoint.name,
+                      type: "openai",
+                      baseUrl: endpoint.copilotApi,
+                      wireApi: "completions",
+                      bearerToken: endpoint.token,
+                      headers: { ...COPILOT_API_HEADERS },
+                    }
+                  : {
+                      name: endpoint.name,
+                      type: "openai",
+                      baseUrl: endpoint.baseUrl,
+                      // Chat Completions drops tool definitions on LibreChat's Agents API; Responses keeps them.
+                      wireApi: endpoint.kind === "openai" || endpoint.kind === "librechat" ? "responses" : "completions",
+                      ...(endpoint.apiKey ? { bearerToken: endpoint.apiKey } : { apiKey: "local" }),
+                    }),
                 models: options.byok.flatMap(({ endpoint, models }) =>
                   models.map((model) => ({
                     id: model.sdkId.slice(endpoint.name.length + 1),

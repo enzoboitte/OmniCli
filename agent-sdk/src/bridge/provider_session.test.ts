@@ -36,8 +36,9 @@ function model(id: string, name: string): AvailableModel {
 function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] } {
   const sessions: FakeSession[] = [];
   const backend: ProviderBackend = {
-    async copilotModels() {
+    async copilotModels(endpoint) {
       if (!copilotSignedIn) throw new Error("not signed in");
+      if (endpoint.token === "gho_student") return { login: "student", models: [{ id: "gpt-4.1", name: "GPT-4.1" }], api: "https://api.copilot.test" };
       return { login: "me", models: [{ id: "gpt-x", name: "GPT X" }] };
     },
     async byokModels(endpoint) {
@@ -398,6 +399,26 @@ test("a new session opens on the saved provider model without Claude, and on Cla
   assert.equal(await handleProviderCommand(launch), false, "a missing model falls back to Claude");
   assert.ok(Date.now() - started < 1000, "a settled catalog does not wait");
   assert.equal(launch.launch_settings.start_model, undefined, "Claude never sees start_model");
+});
+
+test("a Copilot account without runtime models is served straight from the Copilot API", async (t) => {
+  const { sessions } = installFakeBackend();
+  const events = captureEvents(t);
+  await handleProviderCommand({
+    command: "configure_providers",
+    providers: [{ name: "stu", kind: "github-copilot", token: "gho_student" }],
+  });
+  assert.equal(
+    await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { start_model: "stu/gpt-4.1" } }),
+    true,
+  );
+  assert.ok(events.some((event) => event.event === "connected"));
+  const options = sessions[0]?.options;
+  assert.equal(options?.model, "stu/gpt-4.1");
+  assert.equal(options?.copilot?.name, "copilot", "the runtime identity stays the signed-in account");
+  const direct = options?.byok.find((entry) => entry.endpoint.name === "stu");
+  assert.equal(direct?.endpoint.copilotApi, "https://api.copilot.test");
+  assert.equal(direct?.endpoint.token, "gho_student");
 });
 
 test("provider keys and account tokens come from the environment", async () => {

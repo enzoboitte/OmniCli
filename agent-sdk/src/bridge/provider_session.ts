@@ -499,14 +499,15 @@ async function ignoreErrors(action: () => Promise<unknown>): Promise<void> {
 
 function byokEntries(): CatalogEntry[] {
   return catalogEntries().filter((entry) =>
-    entry.endpoint.kind !== "github-copilot" && entry.status.state === "connected" && entry.models.length > 0);
+    (entry.endpoint.kind !== "github-copilot" || entry.endpoint.copilotApi !== undefined)
+    && entry.status.state === "connected" && entry.models.length > 0);
 }
 
 function copilotFor(session: LogicalSession, model: CatalogModel): ResolvedEndpoint | undefined {
   const entry = catalogEntry(model.provider);
-  if (entry?.endpoint.kind === "github-copilot") return entry.endpoint;
+  if (entry?.endpoint.kind === "github-copilot" && !entry.endpoint.copilotApi) return entry.endpoint;
   const connected = catalogEntries().filter((candidate) =>
-    candidate.endpoint.kind === "github-copilot" && candidate.status.state === "connected");
+    candidate.endpoint.kind === "github-copilot" && !candidate.endpoint.copilotApi && candidate.status.state === "connected");
   const current = session.group?.copilot;
   if (current && connected.some((candidate) => candidate.endpoint.name === current.name)) return current;
   return (connected.find((candidate) => !candidate.endpoint.token) ?? connected[0])?.endpoint;
