@@ -10,7 +10,7 @@ fn rows_at(app: &mut App, width: u16, now: Instant) -> SerializedLiveRows {
 fn assert_metadata(region: &[String]) {
     for (label, value) in [
         ("Version:", "8.6.4"),
-        ("Subscription:", "Orchid"),
+        ("Model:", "Orchid"),
         ("Cwd:", "/garden"),
         ("Session ID:", "sid-47"),
     ] {
@@ -54,7 +54,7 @@ fn lifecycle_welcome_values_release_ordered_history_across_widths() {
         let (welcome, text) = output_region(&rows, &id);
         assert!(!welcome.commit_ready);
         assert_eq!(rows.stable_row_count(), 0, "the notice cannot overtake loading metadata");
-        for label in ["Subscription:", "Session ID:"] {
+        for label in ["Model:", "Session ID:"] {
             let row = text.iter().find(|row| row.contains(label)).expect("unresolved field");
             assert!(!row.split_once(label).unwrap().1.trim().is_empty());
         }

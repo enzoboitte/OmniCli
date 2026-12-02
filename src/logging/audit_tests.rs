@@ -50,8 +50,7 @@ fn retention_and_discovery_preserve_unmanaged_near_matches() {
         put(&directory, name, name.as_bytes(), 1);
     }
     let before = contents(&directory);
-    let managed =
-        put(&directory, "omnicli-20260101T000000Z-p12-rhistorical.log.1", b"managed", 2);
+    let managed = put(&directory, "omnicli-20260101T000000Z-p12-rhistorical.log.1", b"managed", 2);
     assert_eq!(
         list_managed_runtime_logs_in(&directory)
             .unwrap()

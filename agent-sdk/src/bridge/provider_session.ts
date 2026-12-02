@@ -121,6 +121,8 @@ interface LogicalSession {
   seen: Map<string, number>;
   assistantText: string;
   artifacts: ArtifactFilter;
+  /** Reasoning was reported; the next output switches the activity back to working. */
+  thinking: boolean;
   /** The reply of the running turn, saved once it ends. */
   replyParts: { role: "assistant" | "event"; text: string; update?: SessionUpdate }[];
   turnOrigin?: string;
@@ -247,6 +249,7 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, auto
     seen: new Map(),
     assistantText: "",
     artifacts: new ArtifactFilter(),
+    thinking: false,
     replyParts: [],
     closing: false,
   };
@@ -1024,6 +1027,7 @@ function finishTurn(session: LogicalSession, aborted: boolean): void {
   if (!session.activeMessageUuid) return;
   flushText(session);
   session.activeMessageUuid = undefined;
+  session.thinking = false;
   if (session.closing) return;
   const queued = session.queue.length;
   if (session.turnError && !aborted) {
@@ -1042,10 +1046,19 @@ function startResponse(session: LogicalSession): void {
   emitSessionUpdate(session.sessionId, { type: "agent_response_started" });
 }
 
+function setThinking(session: LogicalSession, thinking: boolean): void {
+  if (session.thinking === thinking) return;
+  session.thinking = thinking;
+  emitSessionUpdate(session.sessionId, { type: "agent_activity_update", phase: thinking ? "thinking" : "working" });
+}
+
 function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent): void {
   if (session.closing) return;
   const data = asRecordOrNull(event.data) ?? {};
   const id = session.sessionId;
+  if (event.type === "assistant.message_delta" || event.type === "assistant.message" || event.type === "tool.execution_start") {
+    setThinking(session, false);
+  }
   switch (event.type) {
     case "assistant.message_delta": {
       const text = stringField(data, "deltaContent");
@@ -1058,7 +1071,7 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
     }
     case "assistant.reasoning_delta":
       startResponse(session);
-      emitSessionUpdate(id, { type: "agent_activity_update", phase: "thinking" });
+      setThinking(session, true);
       return;
     case "assistant.message": {
       const messageId = stringField(data, "messageId");

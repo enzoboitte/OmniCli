@@ -94,10 +94,9 @@ fn each_launch_option_is_rejected_by_support_commands_before_file_resolution() {
             StartupLaunch::ResumeSession { session_id: "session-1".into() }
         );
         for command in ["doctor", "logs", "config"] {
-            let mut cli = Cli::try_parse_from(
-                ["omnicli", command].into_iter().chain(option.iter().copied()),
-            )
-            .unwrap();
+            let mut cli =
+                Cli::try_parse_from(["omnicli", command].into_iter().chain(option.iter().copied()))
+                    .unwrap();
             cli.dir = Some(root.path().join("nonexistent-working-directory"));
             let error = cli.validate().unwrap_err();
             assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{command} {option:?}: {error}");

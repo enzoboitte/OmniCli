@@ -352,6 +352,36 @@ impl<I: TerminalIo> ChatTerminal<I> {
         self.state.area = Some(Rect::new(0, 0, terminal_width.max(1), 1));
     }
 
+    /// Grows the next viewport over owned rows instead of scrolling them into
+    /// scrollback, so reading covers history that `uncover` repaints afterwards.
+    pub(super) fn cover_owned_rows(&mut self) {
+        let Some(area) = self.state.area else { return };
+        let top = self.state.owned_top.min(area.y);
+        if top < area.y {
+            self.state.area =
+                Some(Rect::new(area.x, top, area.width, area.bottom().saturating_sub(top)));
+            self.terminal = None;
+        }
+    }
+
+    /// Clears the reading cover and leaves a one-row viewport at its top, so repainted
+    /// history fills the screen downwards before anything scrolls into scrollback.
+    /// Returns the screen rows available from that top.
+    pub(super) fn uncover(&mut self) -> anyhow::Result<u16> {
+        let Some(area) = self.state.area else { return Ok(0) };
+        let snapshot = self.io.snapshot().context("failed to read terminal size before uncover")?;
+        let top = area.y.min(snapshot.height.saturating_sub(1));
+        let bottom = area.bottom().min(snapshot.height);
+        self.clear_owned_area(
+            Rect::new(0, top, snapshot.width.max(1), bottom.saturating_sub(top)),
+            "reading_uncover",
+            snapshot,
+        )?;
+        self.terminal = None;
+        self.state.area = Some(Rect::new(0, top, snapshot.width.max(1), 1));
+        Ok(snapshot.height.saturating_sub(top))
+    }
+
     pub(super) fn reset_mutable_viewport(&mut self) -> anyhow::Result<()> {
         self.clear_inline_terminal_viewport("mutable_reset")?;
         self.terminal = None;
@@ -1527,7 +1557,11 @@ mod tests {
             }
             let drawn = owner_draw(&mut owner, &io, &live);
             assert_eq!(drawn.flushed_history.confirmed_ids, [id]);
-            assert_eq!(drawn.viewport_area, Rect::new(0, expected_top, 32, height));
+            // A drawn viewport reaches the bottom row so the composer sits at the screen bottom.
+            assert_eq!(
+                drawn.viewport_area,
+                Rect::new(0, expected_top, 32, screen_height - expected_top)
+            );
             assert_eq!(
                 &io.screen_rows()[usize::from(expected_top)..usize::from(expected_top + height)],
                 live
@@ -1563,7 +1597,7 @@ mod tests {
             assert_once_in_order(&io, &expected);
             if height == 3 {
                 let small = owner_draw(&mut owner, &io, &text_rows(&["draft"]));
-                assert_eq!(small.viewport_area, Rect::new(0, 4, 32, 1));
+                assert_eq!(small.viewport_area, Rect::new(0, 4, 32, 8));
                 assert_eq!(&io.screen_rows()[4..7], ["draft", "", ""]);
                 assert_once_in_order(
                     &io,
@@ -1736,7 +1770,7 @@ mod tests {
             let new = text_rows(&["new-a", "new-b"]);
             assert_eq!(
                 owner_draw(&mut owner, &io, &new).viewport_area,
-                Rect::new(0, expected_top, 32, 2)
+                Rect::new(0, expected_top, 32, 8 - expected_top)
             );
             assert_eq!(
                 &io.screen_rows()[usize::from(expected_top)..usize::from(expected_top + 2)],
@@ -1793,7 +1827,7 @@ mod tests {
             owner.reset_visible().unwrap();
             let new = text_rows(&["new-live", "new-footer"]);
             let first = owner_draw(&mut owner, &io, &new);
-            assert_eq!(first.viewport_area, Rect::new(0, 2, 32, 2));
+            assert_eq!(first.viewport_area, Rect::new(0, 2, 32, 10));
             assert!(first.flushed_history.confirmed_ids.is_empty());
             assert!(!io.transcript().iter().any(|r| r.starts_with("old-")));
             let new_id = output_id();

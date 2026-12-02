@@ -282,8 +282,10 @@ impl InputState {
 
     fn apply_cursor_edit(&mut self, edit: impl FnOnce(&mut TextArea<'_>)) -> bool {
         let before = self.editor.cursor();
+        let was_selecting = self.editor.is_selecting();
+        self.editor.cancel_selection();
         edit(&mut self.editor);
-        let changed = before != self.editor.cursor();
+        let changed = was_selecting || before != self.editor.cursor();
         if changed {
             self.bump_cursor_version();
         }
@@ -377,6 +379,40 @@ impl InputState {
             if col == current_line_end && row + 1 < self.lines().len() { row + 1 } else { row };
         let target_col = self.lines()[target_row].chars().count();
         self.set_cursor(target_row, target_col)
+    }
+
+    pub fn textarea_select_all(&mut self) -> bool {
+        self.editor.select_all();
+        self.bump_cursor_version();
+        true
+    }
+
+    /// Selected draft text, if a selection is active.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let ((start_row, start_col), (end_row, end_col)) = self.editor.selection_range()?;
+        let lines = self.lines();
+        let slice = |line: &str, from: usize, to: Option<usize>| -> String {
+            let chars = line.chars().skip(from);
+            match to {
+                Some(to) => chars.take(to.saturating_sub(from)).collect(),
+                None => chars.collect(),
+            }
+        };
+        if start_row == end_row {
+            return Some(slice(&lines[start_row], start_col, Some(end_col)));
+        }
+        let mut out = vec![slice(&lines[start_row], start_col, None)];
+        out.extend(lines[start_row + 1..end_row].iter().cloned());
+        out.push(slice(&lines[end_row], 0, Some(end_col)));
+        Some(out.join("\n"))
+    }
+
+    pub fn clear_selection(&mut self) {
+        if self.editor.is_selecting() {
+            self.editor.cancel_selection();
+            self.bump_cursor_version();
+        }
     }
 
     pub fn textarea_undo(&mut self) -> bool {

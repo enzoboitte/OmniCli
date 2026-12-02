@@ -371,11 +371,7 @@ fn install(
 
 fn run_npm_update(latest_version: &str, io: &InstallIo<'_>) -> Result<ExitStatus, String> {
     let npm = resolve_npm().map_err(|error| format!("failed to resolve npm: {error}"))?;
-    io.run(Command::new(&npm).args([
-        "install",
-        "-g",
-        &format!("omni-code-cli@{latest_version}"),
-    ]))
+    io.run(Command::new(&npm).args(["install", "-g", &format!("omni-code-cli@{latest_version}")]))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -591,10 +587,9 @@ mod tests {
         ];
         for method in methods {
             let args = worker_args(VERSION, &method).expect("worker arguments");
-            let cli = crate::Cli::try_parse_from(
-                std::iter::once(OsString::from("omnicli")).chain(args),
-            )
-            .expect("worker command line");
+            let cli =
+                crate::Cli::try_parse_from(std::iter::once(OsString::from("omnicli")).chain(args))
+                    .expect("worker command line");
             cli.validate().expect("valid worker command line");
             let Some(crate::Command::UpdateWorker(parsed)) = cli.command else {
                 panic!("expected the worker subcommand");

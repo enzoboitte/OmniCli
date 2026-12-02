@@ -88,10 +88,7 @@ fn session_options_support_existing_resume_syntax() {
         );
         assert_eq!(cli.initial_prompt(), Some("review prompt"));
         assert_eq!(cli.session_options.model.as_deref(), Some("opus"));
-        assert_eq!(
-            cli.session_options.effort,
-            Some(omni_code_cli::agent::model::EffortLevel::Max)
-        );
+        assert_eq!(cli.session_options.effort, Some(omni_code_cli::agent::model::EffortLevel::Max));
         assert_eq!(cli.session_options.permission_mode.unwrap().as_stored(), "plan");
         assert_eq!(cli.session_options.agent.as_deref(), Some("reviewer"));
         assert_eq!(cli.session_options.name.as_deref(), Some("Experiment"));
@@ -209,8 +206,8 @@ fn a_dir_needs_both_read_and_search_permission() {
         assert!(error.contains(&dir.display().to_string()), "{error}");
         assert_eq!(std::fs::read_dir(profile.path()).expect("profile").count(), 0);
     }
-    let cli = Cli::try_parse_from(["omnicli".as_ref(), "-C".as_ref(), both.as_os_str()])
-        .expect("parse");
+    let cli =
+        Cli::try_parse_from(["omnicli".as_ref(), "-C".as_ref(), both.as_os_str()]).expect("parse");
     cli.validate().unwrap_or_else(|error| panic!("read and search: {error}"));
 }
 

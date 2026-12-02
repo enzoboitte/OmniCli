@@ -778,13 +778,8 @@ mod launch_command_tests {
                 "strict_mcp_config": true,
             })
         );
-        let resumed = startup_command(&[
-            "omnicli",
-            "-r",
-            "session-1",
-            "--settings",
-            r#"{"model":"haiku"}"#,
-        ]);
+        let resumed =
+            startup_command(&["omnicli", "-r", "session-1", "--settings", r#"{"model":"haiku"}"#]);
         assert_eq!(resumed["command"], "resume_session");
         assert_eq!(resumed["launch_settings"], json!({ "settings": { "model": "haiku" } }));
     }
@@ -827,15 +822,8 @@ mod launch_command_tests {
         std::fs::create_dir(project.path().join("docs")).expect("docs directory");
         let dir = project.path().to_str().expect("UTF-8 path");
         let shared_dir = shared.path().to_str().expect("UTF-8 path");
-        let created = startup_command(&[
-            "omnicli",
-            "-C",
-            dir,
-            "--add-dir",
-            "docs",
-            "--add-dir",
-            shared_dir,
-        ]);
+        let created =
+            startup_command(&["omnicli", "-C", dir, "--add-dir", "docs", "--add-dir", shared_dir]);
         assert_eq!(
             created["launch_settings"],
             json!({

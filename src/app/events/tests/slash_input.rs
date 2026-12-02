@@ -211,14 +211,15 @@ fn clear_identity_replacement_rehydrates_commands_and_allows_reuse() {
 #[tokio::test(flavor = "current_thread")]
 async fn session_command_completion_dispatches_once_and_waits_for_matching_acknowledgement() {
     tokio::task::LocalSet::new().run_until(async {
-        for kind in ["effort", "mode", "model"] {
+        // `/model` opens the full-screen model picker instead of completing an argument.
+        for kind in ["effort", "mode"] {
             let (mut app, mut rx) = app_with_bridge_connection();
             seed_effort(&mut app);
             app.session_runtime.mode = Some(mode_state("code"));
             app.sdk_inventory.available_models = vec![model::AvailableModel::new("sonnet", "Sonnet"), model::AvailableModel::new("haiku", "Haiku")];
             draft(&mut app, &format!("/{kind}")); enter(&mut app);
             assert!(commands(&mut rx).is_empty()); assert!(app.slash.is_visible());
-            let targets = match kind { "mode" => [("pl", "plan"), ("co", "code")], "model" => [("so", "sonnet"), ("ha", "haiku")], _ => [("hi", "high"), ("max", "max")] };
+            let targets = match kind { "mode" => [("pl", "plan"), ("co", "code")], _ => [("hi", "high"), ("max", "max")] };
             for (prefix, target) in targets {
                 let old_model=app.session_runtime.current_model.as_ref().unwrap().resolved_id.clone();
                 let old_mode=app.session_runtime.mode.as_ref().unwrap().current_mode_id.clone();
@@ -227,7 +228,6 @@ async fn session_command_completion_dispatches_once_and_waits_for_matching_ackno
                 let sent=received(&mut rx).await;
                 match kind {
                     "mode" => assert!(matches!(sent, BridgeCommand::SetMode { session_id, mode } if session_id=="test-session" && mode==target)),
-                    "model" => assert!(matches!(sent, BridgeCommand::SetModel { session_id, model } if session_id=="test-session" && model==target)),
                     _ => assert!(matches!(sent, BridgeCommand::SetEffort { session_id, effort } if session_id=="test-session" && effort.as_deref()==Some(target))),
                 }
                 assert_eq!(app.session_runtime.current_model.as_ref().unwrap().resolved_id,old_model);
@@ -237,13 +237,11 @@ async fn session_command_completion_dispatches_once_and_waits_for_matching_ackno
                 assert_eq!(app.status,AppStatus::CommandPending);
                 let ack=match kind {
                     "mode" => model::SessionUpdate::ModeStateUpdate(mode_state(target)),
-                    "model" => model::SessionUpdate::CurrentModelUpdate(model::CurrentModelUpdate::new(test_current_model(target))),
                     _ => model::SessionUpdate::ConfigOptionUpdate(model::ConfigOptionUpdate {option_id:"effortLevel".into(),value:serde_json::json!(target)}),
                 };
                 handle_client_event(&mut app,session_update(ack)); assert_eq!(app.status,AppStatus::Ready);
                 match kind {
                     "mode" => assert_eq!(app.session_runtime.mode.as_ref().unwrap().current_mode_id,target),
-                    "model" => assert_eq!(app.session_runtime.current_model.as_ref().unwrap().resolved_id,target),
                     _ => assert_eq!(app.session_runtime.config_options["effortLevel"],serde_json::json!(target)),
                 }
                 finish_input_cycle(&mut app); assert!(commands(&mut rx).is_empty());
@@ -435,7 +433,7 @@ fn finish_input_cycle(app: &mut App) {
 fn remap_completion_keys(app: &mut App) {
     let mut bindings = crate::app::keymap::default_bindings();
     for (spec, action) in [
-        ("f2", KeyAction::App(AppAction::SubmitInput)),
+        ("f5", KeyAction::App(AppAction::SubmitInput)),
         ("f3", KeyAction::Autocomplete(AutocompleteAction::Confirm)),
         ("f4", KeyAction::Input(InputAction::DeleteCharBefore)),
     ] {
@@ -457,7 +455,7 @@ fn queued_paste_blocks_autocomplete_edits_and_submission_until_the_drain_finishe
             KeyCode::Tab,
             KeyCode::Backspace,
             KeyCode::Char('x'),
-            KeyCode::F(2),
+            KeyCode::F(5),
             KeyCode::F(3),
             KeyCode::F(4),
         ] {

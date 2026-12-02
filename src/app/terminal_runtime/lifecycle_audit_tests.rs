@@ -12,6 +12,7 @@ use std::sync::Mutex;
 struct ExternalState {
     raw: bool,
     focus: bool,
+    mouse: bool,
     wrap: bool,
     visible: bool,
     bar: bool,
@@ -23,6 +24,7 @@ impl Default for ExternalState {
         Self {
             raw: false,
             focus: false,
+            mouse: false,
             wrap: true,
             visible: true,
             bar: false,
@@ -31,6 +33,12 @@ impl Default for ExternalState {
         }
     }
 }
+fn ansi(command: impl crossterm::Command) -> String {
+    let mut bytes = String::new();
+    command.write_ansi(&mut bytes).unwrap();
+    bytes
+}
+
 #[derive(Default)]
 struct Observation {
     state: ExternalState,
@@ -61,6 +69,8 @@ impl ObservedIo {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "persistent writer failure"));
         }
         let state = &mut observation.state;
+        let mouse_on = ansi(crossterm::event::EnableMouseCapture);
+        let mouse_off = ansi(crossterm::event::DisableMouseCapture);
         match operation {
             "raw:on" => state.raw = true,
             "raw:off" => state.raw = false,
@@ -76,6 +86,8 @@ impl ObservedIo {
             "\x1b[?1049l" => state.alternate = false,
             "\x1b[>1u" => state.keyboard_depth += 1,
             "\x1b[<1u" => state.keyboard_depth -= 1,
+            other if other == mouse_on => state.mouse = true,
+            other if other == mouse_off => state.mouse = false,
             "size" | "cursor" | "backend" => {}
             other => panic!("unexpected terminal protocol: {other:?}"),
         }
@@ -96,6 +108,7 @@ impl ObservedIo {
             ExternalState {
                 raw: true,
                 focus: true,
+                mouse: true,
                 wrap: false,
                 visible: true,
                 bar: true,
@@ -110,9 +123,7 @@ impl ModeIo for ObservedIo {
         self.observe(if enabled { "raw:on" } else { "raw:off" })
     }
     fn command(&self, command: impl crossterm::Command) -> io::Result<()> {
-        let mut bytes = String::new();
-        command.write_ansi(&mut bytes).unwrap();
-        self.observe(&bytes)
+        self.observe(&ansi(command))
     }
 }
 impl RuntimeIo for ObservedIo {

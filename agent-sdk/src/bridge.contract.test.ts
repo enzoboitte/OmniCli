@@ -1875,13 +1875,17 @@ test("resume command restores the screenshot conversation without internal task 
       ["user_message_chunk", "earlier-user", { type: "text", text: "Earlier conversation" }],
       ["agent_message_chunk", "earlier-answer", { type: "text", text: "Earlier response" }],
       ["user_message_chunk", "check", { type: "text", text: "any other places/test that had this place useless sloppy issue?" }],
-      ["user_message_chunk", "interrupted", { type: "text", text: "[Request interrupted by user]" }],
       ["agent_message_chunk", "no-response", { type: "text", text: "No response requested." }],
       ["user_message_chunk", "hello", { type: "text", text: "hello? does this session onyl hold two messages?" }],
       ["agent_message_chunk", "answer", { type: "text", text: "No, the session holds everything." }],
       ["user_message_chunk", "user-xml", { type: "text", text: "<task-notification>user-provided XML</task-notification>" }],
     ]);
-    assert.deepEqual(updates.filter(update => update.type === "message_metadata").map(update => update.source_message_uuid), ["earlier-user", "earlier-answer", "check", "tool", "tool-result", "interrupted", "no-response", "hello", "answer", "user-xml"]);
+    // An interruption marker is presented as an info notice rather than a user message.
+    assert.deepEqual(
+      updates.filter(update => update.type === "system_notice_update").map(update => [update.severity, update.message]),
+      [["info", "Request interrupted by user"]],
+    );
+    assert.deepEqual(updates.filter(update => update.type === "message_metadata").map(update => update.source_message_uuid), ["earlier-user", "earlier-answer", "check", "tool", "tool-result", "no-response", "hello", "answer", "user-xml"]);
     const tools = updates.filter(update => update.type === "tool_call");
     assert.equal(tools.length, 1);
     assert.equal(tools[0].tool_call.tool_call_id, "read-source");

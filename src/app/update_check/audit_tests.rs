@@ -206,10 +206,7 @@ async fn cache_boundary_invalid_release_and_explicit_disable_control_real_reques
                 assert!(server.join().unwrap().starts_with("GET /releases/latest HTTP/1.1"));
                 let event = app.event_rx.try_recv().unwrap();
                 crate::app::events::handle_client_event(&mut app, event);
-                assert_cache(
-                    &app,
-                    "https://github.com/enzoboitte/OmniCli/releases/tag/v99.0.0",
-                );
+                assert_cache(&app, "https://github.com/enzoboitte/OmniCli/releases/tag/v99.0.0");
             } else {
                 assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
                 assert!(matches!(

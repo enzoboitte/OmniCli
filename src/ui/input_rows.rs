@@ -34,10 +34,22 @@ pub(crate) fn reading_hint_rows(app: &App, width: u16) -> Vec<Line<'static>> {
         &[Line::from(vec![
             Span::styled(
                 "[ v Back to bottom ]",
-                Style::default().fg(theme::RUST_ORANGE).add_modifier(ratatui::style::Modifier::BOLD),
+                Style::default()
+                    .fg(theme::RUST_ORANGE)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
             ),
             Span::styled(format!("  {}", parts.join(" · ")), Style::default().fg(theme::DIM)),
         ])],
+        width,
+    )
+}
+
+pub(crate) fn mouse_selection_hint_rows(width: u16) -> Vec<Line<'static>> {
+    crate::ui::wrap::wrap_lines_to_physical_rows(
+        &[Line::from(Span::styled(
+            "Text selection on: drag to select and copy with your terminal · F2 restores mouse scrolling",
+            Style::default().fg(theme::RUST_ORANGE),
+        ))],
         width,
     )
 }

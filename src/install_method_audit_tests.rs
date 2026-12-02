@@ -55,18 +55,10 @@ fn archive_ownership_requires_each_file_and_the_root_identity() {
 fn npm_ownership_comes_from_supported_identity_and_bin_location() {
     for (identity, bin, expected) in [
         (Some(r#"{"name":"@enzoboitte/OmniCli-win32-x64-msvc"}"#), true, InstallMethod::Npm),
-        (
-            Some(r#"{"name":"@enzoboitte/OmniCli-linux-arm64-gnu"}"#),
-            true,
-            InstallMethod::Npm,
-        ),
+        (Some(r#"{"name":"@enzoboitte/OmniCli-linux-arm64-gnu"}"#), true, InstallMethod::Npm),
         (Some(r#"{"name":"@enzoboitte/OmniCli-darwin-arm64"}"#), true, InstallMethod::Npm),
         (Some(r#"{"name":"@enzoboitte/OmniCli-unofficial"}"#), true, InstallMethod::Unknown),
-        (
-            Some(r#"{"name":"@enzoboitte/OmniCli-win32-x64-msvc"}"#),
-            false,
-            InstallMethod::Unknown,
-        ),
+        (Some(r#"{"name":"@enzoboitte/OmniCli-win32-x64-msvc"}"#), false, InstallMethod::Unknown),
         (Some("{broken"), true, InstallMethod::Unknown),
         (None, true, InstallMethod::Unknown),
         (None, false, InstallMethod::Unknown),

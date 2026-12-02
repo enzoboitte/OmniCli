@@ -44,6 +44,13 @@ const ACTION_CATALOG: &[KeyActionDescriptor] = &[
         default_contexts: &[KeyContext::Global],
     },
     KeyActionDescriptor {
+        action: KeyAction::App(AppAction::ToggleMouseCapture),
+        id: "app.toggle_mouse_capture",
+        label: "Toggle text selection",
+        description: "Release the mouse to the terminal so conversation text can be selected and copied; press again to restore wheel scrolling.",
+        default_contexts: &[KeyContext::Global],
+    },
+    KeyActionDescriptor {
         action: KeyAction::App(AppAction::Quit),
         id: "app.quit",
         label: "Quit",
@@ -251,6 +258,13 @@ const ACTION_CATALOG: &[KeyActionDescriptor] = &[
         id: "input.insert_newline",
         label: "Insert newline",
         description: "Insert a newline into the current input draft.",
+        default_contexts: &[KeyContext::ChatInput],
+    },
+    KeyActionDescriptor {
+        action: KeyAction::Input(InputAction::SelectAll),
+        id: "input.select_all",
+        label: "Select all",
+        description: "Select the whole input draft; typing replaces it and Ctrl+C copies it.",
         default_contexts: &[KeyContext::ChatInput],
     },
     KeyActionDescriptor {

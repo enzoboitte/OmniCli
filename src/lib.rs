@@ -580,8 +580,7 @@ mod tests {
         let project = tempfile::tempdir().expect("project");
         std::fs::create_dir(project.path().join("docs")).expect("docs");
         let dir = project.path().to_str().expect("UTF-8 path");
-        let cli =
-            Cli::try_parse_from(["omnicli", "-C", dir, "--add-dir", "docs"]).expect("parse");
+        let cli = Cli::try_parse_from(["omnicli", "-C", dir, "--add-dir", "docs"]).expect("parse");
         let config = cli.resolve_session_config().expect("resolved");
         assert_eq!(
             config.additional_directories,

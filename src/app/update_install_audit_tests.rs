@@ -200,12 +200,9 @@ fn script_dispatch_preserves_selected_release_directory_and_noninteractive_inten
                 expected.extend(["--update", "--install-dir", dir]);
             }
             assert_eq!(args, expected);
-            for key in [
-                "OMNICLI_RELEASE",
-                "OMNICLI_INSTALL_DIR",
-                "OMNICLI_BIN_DIR",
-                "OMNICLI_UPDATE",
-            ] {
+            for key in
+                ["OMNICLI_RELEASE", "OMNICLI_INSTALL_DIR", "OMNICLI_BIN_DIR", "OMNICLI_UPDATE"]
+            {
                 assert!(!j.lines().any(|l| l.starts_with(&format!("{key}="))));
             }
             let download = std::fs::read_to_string(f.path("download-journal")).unwrap();

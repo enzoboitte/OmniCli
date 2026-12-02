@@ -292,6 +292,19 @@ fn execute_app_action(app: &mut App, action: AppAction) -> KeyOutcome {
             KeyOutcome::Handled(true)
         }
         AppAction::ClearInputOrQuit => clear_input_or_quit(app).into(),
+        AppAction::ToggleMouseCapture => {
+            app.mouse_text_selection = !app.mouse_text_selection;
+            let result = if app.mouse_text_selection {
+                crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)
+            } else {
+                crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "failed to toggle mouse capture");
+            }
+            app.request_chat_repaint();
+            KeyOutcome::Handled(true)
+        }
         AppAction::Redraw => {
             app.request_chat_visible_rebuild();
             KeyOutcome::Handled(true)
@@ -346,6 +359,15 @@ fn open_agents_from_empty_composer(app: &mut App) -> bool {
 }
 
 fn clear_input_or_quit(app: &mut App) -> bool {
+    if let Some(text) = app.input.selected_text() {
+        app.input.clear_selection();
+        if !text.is_empty() {
+            if let Err(error) = crate::app::clipboard::copy_text(&text) {
+                tracing::warn!(%error, "failed to copy input selection");
+            }
+            return true;
+        }
+    }
     if !has_local_draft(app) {
         app.request_shutdown();
         return true;
@@ -398,6 +420,7 @@ fn execute_input_action(app: &mut App, action: InputAction) -> KeyOutcome {
             true
         }
         InputAction::InsertNewline => insert_explicit_newline(app),
+        InputAction::SelectAll => app.input.textarea_select_all(),
     };
     (handled || flushed).into()
 }
@@ -1080,16 +1103,7 @@ mod tests {
     fn physical_line_keys_preserve_logical_boundaries_and_the_next_edit_position() {
         use crate::app::test_support::{app_with_connection, press};
         for (code, modifiers, positions, edited) in [
-            (
-                KeyCode::Char('a'),
-                KeyModifiers::CONTROL,
-                [(1, 0), (0, 0), (0, 0)],
-                [
-                    "\u{3b1}\u{3b2}\n!caf\u{e9}\n\u{732b}\u{5c3e}",
-                    "!\u{3b1}\u{3b2}\ncaf\u{e9}\n\u{732b}\u{5c3e}",
-                    "!\u{3b1}\u{3b2}\ncaf\u{e9}\n\u{732b}\u{5c3e}",
-                ],
-            ),
+            (KeyCode::Char('a'), KeyModifiers::CONTROL, [(2, 2); 3], ["!"; 3]),
             (
                 KeyCode::Char('e'),
                 KeyModifiers::CONTROL,

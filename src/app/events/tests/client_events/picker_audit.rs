@@ -352,11 +352,11 @@ fn assert_restored_history(app: &mut App) {
             .any(|message| matches!(message.role, MessageRole::System(_))),
         "resume must not add a confirmation notice"
     );
-    assert_no_session_overview_rows(app);
+    assert_resumed_session_overview_rows(app);
 }
 
 #[test]
-fn resumed_history_is_rendered_at_its_roles_without_confirmation_or_a_returning_overview() {
+fn resumed_history_is_rendered_at_its_roles_below_its_overview_without_confirmation() {
     for startup in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = super::connection_audit::fixture(home.path());

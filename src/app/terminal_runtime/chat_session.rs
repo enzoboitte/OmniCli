@@ -30,6 +30,8 @@ pub(super) struct ChatTerminalSession<I: TerminalIo = NativeTerminalIo> {
     history: HistoryCommitState,
     preparation: Option<Box<ReplayPreparation>>,
     was_reading: bool,
+    /// Screen rows to refill with committed history after reading uncovers them.
+    restore_tail: Option<u16>,
 }
 
 struct ReplayPreparation {
@@ -151,6 +153,7 @@ impl ChatTerminalSession {
             history: HistoryCommitState::default(),
             preparation: None,
             was_reading: false,
+            restore_tail: None,
         }
     }
 }
@@ -273,10 +276,29 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
             app.chat_render.viewport.pause();
         }
         let reading = app.chat_render.viewport.is_reading();
-        if self.was_reading && !reading && !app.shutdown_requested() {
-            // Reading covered the screen with its own copy of history; restore the
-            // terminal scrollback so live mode does not resume over a blank screen.
-            self.clear_for_purge_replay(app, ChatPurgeReplayOptions::terminal_history_out_of_sync());
+        if reading && !self.was_reading {
+            self.terminal.cover_owned_rows();
+        } else if self.was_reading && !reading {
+            // Reading covered the screen with its own copy of history: repaint the
+            // committed tail there instead of resuming live mode over a blank screen.
+            match self.terminal.uncover() {
+                Ok(rows) if self.preparation.is_none() => self.restore_tail = Some(rows),
+                Ok(_) => self.clear_for_purge_replay(
+                    app,
+                    ChatPurgeReplayOptions::terminal_history_out_of_sync(),
+                ),
+                Err(err) => {
+                    tracing::warn!(
+                        target: crate::logging::targets::APP_RENDER,
+                        event_name = "inline_chat_reading_uncover_failed",
+                        error_message = %err,
+                    );
+                    self.clear_for_purge_replay(
+                        app,
+                        ChatPurgeReplayOptions::terminal_history_out_of_sync(),
+                    );
+                }
+            }
         }
         self.was_reading = reading;
         let base_excluded_ids = self.base_history_excluded_ids();
@@ -438,6 +460,19 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
         let composer = Self::build_composer_surface(app, width);
         let mut history_plan =
             self.prepare_history_flush(serialized_rows, width, base_excluded_ids);
+        if let Some(available) = self.restore_tail.take() {
+            let reserved = history_plan.live_rows.len().saturating_add(composer.total_len());
+            let count = usize::from(available).saturating_sub(reserved);
+            let confirmed = self.history.confirmed_ids().clone();
+            let rows = committed_tail(app, width, &confirmed, count);
+            if !rows.is_empty() {
+                self.terminal.queue_static_history(PendingHistoryBatch::new(
+                    HistoryBatchKind::Normal,
+                    RenderedHistoryRows::new(width, rows),
+                    Vec::new(),
+                ));
+            }
+        }
         // Reading chooses the visible source window independently of restoring
         // terminal history. Confirmed and queued IDs still prevent duplicate inserts.
         let layout_pending = self.preparation.as_ref().is_some_and(|preparation| {
@@ -725,6 +760,9 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
         if app.chat_render.viewport.is_reading() {
             hint_rows.extend(crate::ui::input_rows::reading_hint_rows(app, width));
         }
+        if app.mouse_text_selection {
+            hint_rows.extend(crate::ui::input_rows::mouse_selection_hint_rows(width));
+        }
         let hint_row_count = u16::try_from(hint_rows.len()).unwrap_or(u16::MAX);
         let btw_rows = build_btw_status_rows(app, width);
         let btw_row_count = u16::try_from(btw_rows.len()).unwrap_or(u16::MAX);
@@ -1010,6 +1048,30 @@ fn history_flush_without_action(
         0,
         full_rebuild,
     )
+}
+
+/// The last `count` rows of history already committed to the terminal.
+fn committed_tail(
+    app: &mut App,
+    width: u16,
+    confirmed: &BTreeSet<HistoryOutputId>,
+    count: usize,
+) -> Vec<Line<'static>> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let all = serialize_live_rows_with_boundaries_excluding(app, width, &BTreeSet::new(), None);
+    let mut rows = Vec::new();
+    for segment in all.segments() {
+        if segment.ids.is_empty() || !segment.ids.iter().all(|id| confirmed.contains(id)) {
+            continue;
+        }
+        if let Some(segment_rows) = all.segment_rows(segment) {
+            rows.extend(segment_rows.iter().cloned());
+        }
+    }
+    let skip = rows.len().saturating_sub(count);
+    rows.split_off(skip)
 }
 
 fn build_static_history_batches(
@@ -1627,7 +1689,13 @@ mod tests {
     }
 
     fn session_with_history(history: HistoryCommitState) -> ChatTerminalSession {
-        ChatTerminalSession { terminal: ChatTerminal::new(0), history, preparation: None }
+        ChatTerminalSession {
+            terminal: ChatTerminal::new(0),
+            history,
+            preparation: None,
+            was_reading: false,
+            restore_tail: None,
+        }
     }
 
     #[test]

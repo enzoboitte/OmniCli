@@ -20,10 +20,14 @@ pub(crate) fn build_activity_rows(app: &App, width: u16, now: Instant) -> Vec<Li
     if width == 0 {
         return Vec::new();
     }
-    let status = Line::from(Span::styled(
+    let mut spans = vec![Span::styled(
         format!("{} {}", SpinnerState::for_app(app).icon(), presentation.text()),
         Style::default().fg(theme::RUST_ORANGE),
-    ));
+    )];
+    if let Some(detail) = presentation.detail {
+        spans.push(Span::styled(format!("  · {detail}"), Style::default().fg(theme::DIM)));
+    }
+    let status = Line::from(spans);
     let mut rows = if presentation.heading == ActivityHeading::Composer {
         crate::ui::wrap::wrap_lines_to_physical_rows(
             &[crate::ui::inline_chat_rows::assistant_role_label_line()],

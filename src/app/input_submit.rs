@@ -1438,9 +1438,8 @@ mod tests {
                 .filter(|m| !matches!(m.role, MessageRole::System(_)))
                 .map(|m| m.id)
                 .collect();
-            let cli =
-                crate::Cli::try_parse_from(["omnicli", "--", "launch request\nwith details"])
-                    .unwrap();
+            let cli = crate::Cli::try_parse_from(["omnicli", "--", "launch request\nwith details"])
+                .unwrap();
             app.startup = crate::app::state::StartupState::from_cli(&cli);
             app.startup.complete_launch();
             if newer_draft {

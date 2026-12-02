@@ -4,8 +4,8 @@
 
 use super::push_system_message;
 use crate::agent::wire::ProviderKind;
-use crate::app::providers::{self, SavedProvider};
 use crate::app::App;
+use crate::app::providers::{self, SavedProvider};
 use std::path::PathBuf;
 
 pub(crate) fn store(app: &App) -> Option<PathBuf> {

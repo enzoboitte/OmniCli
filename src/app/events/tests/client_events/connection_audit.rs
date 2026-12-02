@@ -109,7 +109,7 @@ fn connected_welcome_identity_updates_for_pristine_and_started_chat_without_chan
         handle_client_event(&mut app, connection("connected-beta", home.path()));
         let second = welcome_region(&mut app);
         assert!(field(&second, "Session ID:").contains("connected-beta"));
-        for label in ["Version:", "Subscription:", "Cwd:"] {
+        for label in ["Version:", "Model:", "Cwd:"] {
             assert_eq!(field(&first, label), field(&second, label));
         }
         assert_eq!(
@@ -142,10 +142,13 @@ fn applied_model_change_cannot_take_connection_and_account_owned_welcome_fields(
     );
     assert_eq!(app.session_runtime.current_model.as_ref().unwrap().resolved_id, "confirmed-sonnet");
     let after = welcome_region(&mut app);
-    for label in ["Version:", "Subscription:", "Cwd:", "Session ID:"] {
+    for label in ["Version:", "Cwd:", "Session ID:"] {
         assert_eq!(field(&before, label), field(&after, label));
     }
-    assert!(field(&after, "Subscription:").contains("Fixture Max"));
+    // The model field shows the confirmed model, never the account or a saved setting.
+    assert!(field(&after, "Model:").contains("confirmed-sonnet"));
+    assert!(!field(&after, "Model:").contains("conflicting-saved-model"));
+    assert!(!field(&after, "Model:").contains("Fixture Max"));
     assert!(field(&after, "Session ID:").contains("model-session"));
 }
 
@@ -160,13 +163,14 @@ fn account_snapshots_update_one_welcome_region_and_suppression_hides_it_without_
         app.show_session_overview = visible;
         let original = welcome_ids(&app);
         assert_eq!(original.len(), 1, "one canonical overview");
-        if visible {
+        let initial_model = if visible {
             let region = welcome_region(&mut app);
-            assert!(field(&region, "Subscription:").contains("Ready"));
-            assert!(!field(&region, "Subscription:").contains("Fixture Max"));
+            assert!(!field(&region, "Model:").contains("Fixture Max"));
+            field(&region, "Model:").to_owned()
         } else {
             assert!(welcome_region(&mut app).is_empty());
-        }
+            String::new()
+        };
         for subscription in ["Fixture Max", "Fixture Pro"] {
             handle_client_event(&mut app, account("account-session", subscription));
             assert_eq!(
@@ -180,7 +184,8 @@ fn account_snapshots_update_one_welcome_region_and_suppression_hides_it_without_
             );
             let region = welcome_region(&mut app);
             if visible {
-                assert!(field(&region, "Subscription:").contains(subscription));
+                // The model field is owned by the model, not by the account snapshot.
+                assert_eq!(field(&region, "Model:"), initial_model);
                 assert!(field(&region, "Session ID:").contains("account-session"));
             } else {
                 assert!(region.is_empty(), "suppressed welcome produced rows: {region:?}");
@@ -298,8 +303,7 @@ fn update_check_event_persists_result_and_preserves_unrelated_settings_without_c
             result: crate::app::settings::UpdateCheckResult {
                 current_version: "0.2.0".into(),
                 latest_version: "0.3.0".into(),
-                release_url: "https://github.com/enzoboitte/OmniCli/releases/tag/v0.3.0"
-                    .into(),
+                release_url: "https://github.com/enzoboitte/OmniCli/releases/tag/v0.3.0".into(),
                 checked_at_unix_secs: 12345,
                 source: "github_release".into(),
             },

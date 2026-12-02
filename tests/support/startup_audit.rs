@@ -115,10 +115,7 @@ fn invalid_launch_values_identify_the_option_and_accept_corrected_inputs() {
         for target in targets {
             assert!(error.to_string().contains(target));
         }
-        Cli::try_parse_from(["omnicli"].into_iter().chain(corrected))
-            .unwrap()
-            .validate()
-            .unwrap();
+        Cli::try_parse_from(["omnicli"].into_iter().chain(corrected)).unwrap().validate().unwrap();
     }
 }
 
@@ -142,9 +139,7 @@ async fn each_completion_registers_the_requested_shell_without_startup_writes() 
         assert!(output.stderr.is_empty());
         let script = String::from_utf8(output.stdout).unwrap();
         assert!(script.contains(registration) && script.contains(option), "{shell}");
-        assert!(
-            script.lines().any(|line| line.contains(registration) && line.contains("omnicli"))
-        );
+        assert!(script.lines().any(|line| line.contains(registration) && line.contains("omnicli")));
         fixture.assert_preserved(false);
     }
 }

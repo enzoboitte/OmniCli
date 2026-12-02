@@ -15,7 +15,7 @@ import {
 test("npmTarballName matches npm scoped package tarball filenames", () => {
   assert.equal(
     npmTarballName("@enzoboitte/OmniCli-linux-x64-gnu", "1.2.3"),
-    "srothgan-omni-code-cli-linux-x64-gnu-1.2.3.tgz",
+    "enzoboitte-OmniCli-linux-x64-gnu-1.2.3.tgz",
   );
   assert.equal(npmTarballName(ROOT_PACKAGE_NAME, "1.2.3"), "omni-code-cli-1.2.3.tgz");
 });

@@ -115,7 +115,7 @@ fn command_docs_keep_app_ownership_and_associate_remote_descriptions() {
         ("/docs", &["documentation"][..]),
         ("/help", &["help"][..]),
         ("/mode", &["modes", "session"][..]),
-        ("/model", &["models", "session"][..]),
+        ("/model", &["models", "provider"][..]),
         ("/new-session", &["new", "session"][..]),
         ("/resume", &["session", "picker"][..]),
         ("/rewind", &["restore", "conversation", "code"][..]),

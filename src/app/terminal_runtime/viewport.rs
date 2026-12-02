@@ -42,6 +42,10 @@ impl ChatViewport {
     }
 
     pub(crate) fn scroll(&mut self, rows: isize) {
+        // Live output is already at the bottom: scrolling down has nothing to show.
+        if !self.reading && rows > 0 {
+            return;
+        }
         self.pause();
         self.pending_scroll = self.pending_scroll.saturating_add(rows);
     }

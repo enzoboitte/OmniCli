@@ -39,6 +39,11 @@ fn global_default_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::default(
             KeyContext::Global,
+            KeySpec::new(KeyCodeSpec::F(2), KeyModifiers::NONE),
+            KeyAction::App(AppAction::ToggleMouseCapture),
+        ),
+        KeyBinding::default(
+            KeyContext::Global,
             KeySpec::char('q', KeyModifiers::CONTROL),
             KeyAction::App(AppAction::Quit),
         ),
@@ -135,7 +140,7 @@ fn chat_navigation_default_bindings() -> [KeyBinding; 16] {
 
 fn chat_readline_default_bindings() -> [KeyBinding; 13] {
     [
-        chat_input('a', KeyModifiers::CONTROL, InputAction::MoveLineStartOrUp),
+        chat_input('a', KeyModifiers::CONTROL, InputAction::SelectAll),
         chat_input('e', KeyModifiers::CONTROL, InputAction::MoveLineEndOrDown),
         chat_input('b', KeyModifiers::CONTROL, InputAction::MoveCharLeft),
         chat_input('f', KeyModifiers::CONTROL, InputAction::MoveCharRight),

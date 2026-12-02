@@ -167,6 +167,8 @@ impl SessionFixture {
                 terminal: ChatTerminal::with_io(0, io.clone()),
                 history: HistoryCommitState::default(),
                 preparation: None,
+                was_reading: false,
+                restore_tail: None,
             },
             io,
             app,
@@ -561,7 +563,8 @@ fn active_turn_activity_is_visible_but_never_enters_committed_history() {
             f.settle();
         }
         let area = f.session.terminal.rendered_area();
-        let activity_top = area.y + f.app.chat_render.live_region.last_rendered_rows;
+        // The composer, activity row first, is anchored to the bottom of the viewport.
+        let activity_top = area.bottom() - f.app.chat_render.composer.last_rendered_rows;
         let screen = f.io.screen_rows();
         assert!(f.live().iter().any(|r| r.contains("Thinking")), "{screen:?}");
         assert_eq!(occurrences(&f.live(), "ACTIVE_TAIL"), 1);

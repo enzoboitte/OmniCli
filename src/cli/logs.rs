@@ -85,13 +85,7 @@ fn write_summary(
         "omnicli logs --path",
         "Print runtime log directory",
     )?;
-    write_command_block(
-        stdout,
-        style,
-        "latest",
-        "omnicli logs --latest",
-        "Print latest log path",
-    )?;
+    write_command_block(stdout, style, "latest", "omnicli logs --latest", "Print latest log path")?;
     write_command_block(
         stdout,
         style,

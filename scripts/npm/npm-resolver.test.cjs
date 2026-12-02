@@ -57,13 +57,13 @@ test("resolveInstall reports omitted optional dependency for supported platform"
     }
   });
 
-  assert.match(resolved.error, /@srothgan\/omni-code-cli-linux-arm64-gnu/);
+  assert.match(resolved.error, /@enzoboitte\/OmniCli-linux-arm64-gnu/);
   assert.match(resolved.error, /npm install --omit=optional/);
   assert.match(resolved.error, /npm config get omit/);
 });
 
 test("resolveInstall returns binary and bridge paths when package payload is complete", () => {
-  const packageJsonPath = path.join("node_modules", "@srothgan", "omni-code-cli-darwin-arm64", "package.json");
+  const packageJsonPath = path.join("node_modules", "@enzoboitte", "OmniCli-darwin-arm64", "package.json");
   const resolved = resolveInstall({
     processLike: processLike("darwin", "arm64", undefined),
     dirname: path.join("node_modules", "omni-code-cli", "bin"),
@@ -77,7 +77,7 @@ test("resolveInstall returns binary and bridge paths when package payload is com
   });
 
   assert.equal(resolved.error, undefined);
-  assert.equal(resolved.binaryPath, path.join("node_modules", "@srothgan", "omni-code-cli-darwin-arm64", "bin", "omnicli"));
+  assert.equal(resolved.binaryPath, path.join("node_modules", "@enzoboitte", "OmniCli-darwin-arm64", "bin", "omnicli"));
   assert.equal(
     resolved.bundledBridgeScript,
     path.join("node_modules", "omni-code-cli", "agent-sdk", "dist", "bridge.js")

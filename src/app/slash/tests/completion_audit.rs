@@ -502,7 +502,11 @@ fn completion_app() -> App {
         model::AvailableModel::new("new-id", "New").description("old-id"),
         model::AvailableModel::new("new-界", "Unicode").description("ol界"),
     ];
-    app.sdk_inventory.available_agents = vec![model::AvailableAgent::new("reviewer", "Review")];
+    app.sdk_inventory.available_agents = vec![
+        model::AvailableAgent::new("reviewer", "Review"),
+        model::AvailableAgent::new("new-id", "New"),
+        model::AvailableAgent::new("new-界", "Unicode"),
+    ];
     app.session_runtime.current_model = Some(
         model::CurrentModel::new("fixture", "Fixture", "Fixture")
             .supports_effort(true)
@@ -517,13 +521,12 @@ fn real_completion_menus_replace_only_the_active_token_and_return_focus_to_input
         ("/agent ", (0, 7), "reviewer", "/agent reviewer ", (0, 16)),
         ("/effort ", (0, 8), "xhigh", "/effort xhigh ", (0, 14)),
         ("/mode ", (0, 6), "plan", "/mode plan ", (0, 11)),
-        ("/model ", (0, 7), "sonnet", "/model sonnet ", (0, 14)),
-        ("/model old-id trailing", (0, 13), "new-id", "/model new-id trailing", (0, 14)),
+        ("/agent new trailing", (0, 10), "new-id", "/agent new-id trailing", (0, 14)),
         (
-            "\n  /model ol界 trailing\nuntouched",
-            (1, 12),
+            "\n  /agent new- trailing\nuntouched",
+            (1, 13),
             "new-界",
-            "\n  /model new-界 trailing\nuntouched",
+            "\n  /agent new-界 trailing\nuntouched",
             (1, 15),
         ),
     ] {

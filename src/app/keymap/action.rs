@@ -25,6 +25,7 @@ pub enum AppAction {
     ScrollChatUp,
     ScrollChatDown,
     FollowChat,
+    ToggleMouseCapture,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -49,6 +50,7 @@ pub enum InputAction {
     Undo,
     Redo,
     InsertNewline,
+    SelectAll,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

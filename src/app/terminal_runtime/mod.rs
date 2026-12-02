@@ -304,12 +304,7 @@ impl TerminalRuntime {
 fn clear_screen_at_startup() {
     use crossterm::{cursor::MoveTo, execute, terminal::Clear, terminal::ClearType};
     let mut out = std::io::stdout();
-    let _ = execute!(
-        out,
-        Clear(ClearType::All),
-        Clear(ClearType::Purge),
-        MoveTo(0, 0)
-    );
+    let _ = execute!(out, Clear(ClearType::All), Clear(ClearType::Purge), MoveTo(0, 0));
 }
 
 fn restore_modes<I: ModeIo>(modes: &TerminalModes<I>) -> bool {

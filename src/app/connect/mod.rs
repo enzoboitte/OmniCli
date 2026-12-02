@@ -170,6 +170,7 @@ pub(in crate::app) fn create_app_with_settings_and_home(
         slash: super::slash::SlashAutocomplete::default(),
         subagent: None,
         pending_submit: None,
+        mouse_text_selection: false,
         paste: super::state::PasteState::default(),
         input_yank: Vec::new(),
         clipboard_paste: super::clipboard_image::ClipboardImagePaste::system(),

@@ -85,6 +85,8 @@ pub struct App {
     /// If another editing-like event or a paste payload arrives in the same
     /// drain cycle, this is cleared and no submit occurs.
     pub pending_submit: Option<InputSnapshot>,
+    /// Mouse capture released so the terminal can select conversation text.
+    pub mouse_text_selection: bool,
     /// Paste ingestion state: burst detection, queued chunks, session tracking.
     pub paste: PasteState,
     /// Locally killed content, including the payload owned by each atom.
@@ -294,6 +296,7 @@ impl App {
             slash: slash::SlashAutocomplete::default(),
             subagent: None,
             pending_submit: None,
+            mouse_text_selection: false,
             paste: PasteState::default(),
             input_yank: Vec::new(),
             // Tests never reach the system clipboard unless they install a reader.

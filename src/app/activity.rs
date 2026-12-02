@@ -99,6 +99,8 @@ pub(crate) struct ActivityPresentation {
     pub thinking: bool,
     pub verb: &'static str,
     pub tip: Option<&'static str>,
+    /// What the model is doing right now, shown after the verb.
+    pub detail: Option<String>,
 }
 
 impl ActivityPresentation {
@@ -150,6 +152,7 @@ impl App {
                 .map_or(ActivityHeading::Composer, ActivityHeading::Assistant),
             thinking: label == ActivityLabel::Working && self.status == AppStatus::Thinking,
             verb: activity.map_or("Working", |activity| activity.verb),
+            detail: (label == ActivityLabel::Working).then(|| self.activity_detail()).flatten(),
             tip: if label == ActivityLabel::Working && self.config.spinner_tips_enabled_effective()
             {
                 activity.and_then(|activity| activity.tip(now))
@@ -157,6 +160,40 @@ impl App {
                 None
             },
         })
+    }
+
+    fn activity_detail(&self) -> Option<String> {
+        use crate::agent::model::{ToolCallStatus, ToolKind};
+        use crate::app::MessageBlock;
+        if self.status == AppStatus::Thinking {
+            return Some("thinking".to_owned());
+        }
+        let message = self.transcript.messages.get(self.active_turn_assistant_idx()?)?;
+        let running = message.blocks.iter().rev().find_map(|block| match block {
+            MessageBlock::ToolCall(tool)
+                if matches!(tool.status, ToolCallStatus::Pending | ToolCallStatus::InProgress) =>
+            {
+                Some(tool)
+            }
+            _ => None,
+        });
+        if let Some(tool) = running {
+            let detail = match (tool.kind, tool.status) {
+                (ToolKind::Execute, ToolCallStatus::InProgress) => {
+                    let command = tool.terminal_command.as_deref().unwrap_or(&tool.title);
+                    format!("running a command: {}", first_line(command, 60))
+                }
+                (_, ToolCallStatus::Pending) => {
+                    format!("writing a tool call: {}", first_line(&tool.title, 60))
+                }
+                _ => format!("using a tool: {}", first_line(&tool.title, 60)),
+            };
+            return Some(detail);
+        }
+        match message.blocks.last()? {
+            MessageBlock::Text(_) => Some("writing a response".to_owned()),
+            _ => None,
+        }
     }
 
     pub(crate) fn tick_activity(&mut self, now: Instant) {
@@ -172,5 +209,14 @@ impl App {
         if visible {
             self.request_chat_repaint();
         }
+    }
+}
+
+fn first_line(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.chars().count() > max {
+        format!("{}…", line.chars().take(max).collect::<String>())
+    } else {
+        line.to_owned()
     }
 }
