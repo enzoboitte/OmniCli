@@ -119,6 +119,8 @@ interface LogicalSession {
   /** Per origin, how much of the transcript that runtime has already seen. */
   seen: Map<string, number>;
   assistantText: string;
+  /** The reply of the running turn, saved once it ends. */
+  replyParts: { role: "assistant" | "event"; text: string; update?: SessionUpdate }[];
   turnOrigin?: string;
   /** The Claude runtime answers a local command: keep its output out of the shared transcript. */
   discardReply: boolean;
@@ -242,6 +244,7 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, auto
     transcript: [],
     seen: new Map(),
     assistantText: "",
+    replyParts: [],
     closing: false,
   };
 }
@@ -683,6 +686,35 @@ function storeTurn(session: LogicalSession, role: "user" | "assistant", text: st
   appendStoredTurn(session.sessionId, { role, text, model: currentModelId(session), ts: Date.now(), cwd: session.cwd });
 }
 
+/** Keep the reply in order: text runs and the tool calls between them. */
+function recordReplyPart(session: LogicalSession, update: SessionUpdate): void {
+  const parts = session.replyParts;
+  if (update.type === "agent_message_chunk" && update.content.type === "text") {
+    const last = parts.at(-1);
+    if (last && last.role === "assistant") last.text += update.content.text;
+    else parts.push({ role: "assistant", text: update.content.text });
+  } else if (update.type === "tool_call" || update.type === "tool_call_update") {
+    parts.push({ role: "event", text: "", update });
+  }
+}
+
+function storeReplyParts(session: LogicalSession): void {
+  const parts = session.replyParts.splice(0);
+  const model = currentModelId(session);
+  const ts = Date.now();
+  parts.forEach((part, index) => {
+    if (part.role === "assistant" && !part.text.trim()) return;
+    appendStoredTurn(session.sessionId, {
+      role: part.role,
+      text: part.role === "assistant" ? part.text.trim() : "",
+      ...(part.update ? { update: part.update } : {}),
+      model,
+      ts: ts + index,
+      cwd: session.cwd,
+    });
+  });
+}
+
 /** Rebuild the shared transcript of a resumed session from its history. */
 function seedTranscript(session: LogicalSession, updates: SessionUpdate[], turns: StoredTurn[]): void {
   const stored = new Map(turns.map((turn) => [`${turn.role}\u0000${turn.text}`, turn]));
@@ -722,12 +754,14 @@ function commitAssistantTurn(session: LogicalSession): void {
   session.assistantText = "";
   if (session.discardReply) {
     session.discardReply = false;
+    session.replyParts = [];
     return;
   }
-  if (!text) return;
   const origin = session.turnOrigin ?? currentOrigin(session);
+  if (origin !== CLAUDE_ORIGIN) storeReplyParts(session);
+  else session.replyParts = [];
+  if (!text) return;
   session.transcript.push({ role: "assistant", text, origin, model: currentModelId(session) });
-  if (origin !== CLAUDE_ORIGIN) storeTurn(session, "assistant", text);
   if (session.seen.get(origin) === session.transcript.length - 1) session.seen.set(origin, session.transcript.length);
 }
 
@@ -761,6 +795,7 @@ function tapEvent(event: BridgeEvent): BridgeEvent | undefined {
   if (!session) return event;
   if (event.event === "session_update") {
     const update = event.update;
+    recordReplyPart(session, update);
     if (update.type === "agent_message_chunk" && update.content.type === "text") {
       session.assistantText += update.content.text;
     } else if (

@@ -64,26 +64,50 @@ export async function getSessionTranscriptMessages(
   await importSessionToStore(sessionId, store, { ...options, includeSubagents: false });
   const messages = await getSessionMessages(sessionId, { ...options, includeSystemMessages: true, sessionStore: store });
   const records = new Map(entries.map(entry => [entry.uuid, entry]));
-  return messages.map(message => {
+  let lastApiError: string | undefined;
+  return messages.flatMap((message): SessionMessage[] => {
     const record = records.get(message.uuid);
     const rawResult = record?.toolUseResult ?? record?.tool_use_result;
     const timestamp = record?.timestamp;
     // The SDK drops the text of local command output; replay it as the
     // user-shaped command output record the presentation layer understands.
+    if (message.type === "system" && record?.subtype === "api_error") {
+      // Retries repeat the same failure: show it once.
+      const text = apiErrorText(record.error);
+      if (!text || text === lastApiError) return [];
+      lastApiError = text;
+      return [{
+        ...message,
+        type: "user",
+        message: { role: "user", content: `<local-command-stderr>${text}</local-command-stderr>` },
+        ...(timestamp === undefined ? {} : { timestamp }),
+      } as SessionMessage];
+    }
+    if (message.type !== "system") lastApiError = undefined;
     if (message.type === "system" && record?.subtype === "local_command" && typeof record.content === "string") {
-      return {
+      return [{
         ...message,
         type: "user",
         message: { role: "user", content: record.content },
         ...(timestamp === undefined ? {} : { timestamp }),
-      } as SessionMessage;
+      } as SessionMessage];
     }
-    return {
+    return [{
       ...message,
       ...(rawResult === undefined ? {} : { tool_use_result: rawResult }),
       ...(timestamp === undefined ? {} : { timestamp }),
-    };
+    }];
   });
+}
+
+/** A saved API failure in one line: an HTML error page reduces to its title. */
+function apiErrorText(error: unknown): string | undefined {
+  const raw = asRecordOrNull(error)?.message ?? error;
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const title = /<title>([^<]*)<\/title>/i.exec(raw)?.[1]?.trim();
+  const status = /^\s*(\d{3})\b/.exec(raw)?.[1];
+  const text = title ? `${status ? `${status} ` : ""}${title}` : raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return `API error: ${text.slice(0, 300)}`;
 }
 
 function nonEmptyTrimmed(value: unknown): string | undefined {

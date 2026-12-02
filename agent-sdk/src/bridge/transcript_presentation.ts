@@ -106,7 +106,10 @@ export function transcriptPresentation(raw: unknown): TranscriptPresentation {
     if (record.is_meta === true && reminder?.end === text.length) return { kind: "system_reminder", text: reminder.body.trim() };
     const caveat = tagAt(text, 0, "local-command-caveat");
     if (record.isMeta === true && caveat?.end === text.length) return { kind: "hidden" };
+    if (/^\[Request interrupted by user[^\]]*\]$/.test(text)) return { kind: "command_output", text: "Request interrupted by user", severity: "info" };
     const command = commandText(text);
+    // `/new` starts a session through `/clear`: the fresh session should not open with it.
+    if (command === "/clear") return { kind: "hidden" };
     if (command !== undefined) return { kind: "command", text: command };
     for (const [tag, severity] of [["local-command-stdout", "info"], ["local-command-stderr", "error"]] as const) {
       const output = tagAt(text, 0, tag);

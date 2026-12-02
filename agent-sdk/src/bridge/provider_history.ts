@@ -10,8 +10,10 @@ import { asRecordOrNull } from "./shared.js";
  * per prompt or reply, so a resumed session shows them again.
  */
 export interface StoredTurn {
-  role: "user" | "assistant";
+  /** `event` records a tool call or its result, replayed as the saved update. */
+  role: "user" | "assistant" | "event";
   text: string;
+  update?: SessionUpdate;
   model: string;
   /** Epoch milliseconds. */
   ts: number;
@@ -56,13 +58,16 @@ export function readStoredTurns(sessionId: string): StoredTurn[] {
       const record = asRecordOrNull(JSON.parse(line));
       if (
         record &&
-        (record.role === "user" || record.role === "assistant") &&
+        (record.role === "user" || record.role === "assistant" || record.role === "event") &&
         typeof record.text === "string" &&
         typeof record.ts === "number"
       ) {
+        const update = asRecordOrNull(record.update);
+        if (record.role === "event" && typeof update?.type !== "string") continue;
         turns.push({
           role: record.role,
           text: record.text,
+          ...(record.role === "event" ? { update: update as unknown as SessionUpdate } : {}),
           model: typeof record.model === "string" ? record.model : "",
           ts: record.ts,
           cwd: typeof record.cwd === "string" ? record.cwd : "",
@@ -139,8 +144,10 @@ export function listStoredSessions(dir: string | undefined, known: ReadonlySet<s
 }
 
 export function storedTurnUpdate(turn: StoredTurn): SessionUpdate {
+  if (turn.role === "event" && turn.update) return turn.update;
+  // Its own message id keeps a saved prompt apart from a Claude prompt right before it.
   return turn.role === "user"
-    ? { type: "user_message_chunk", content: { type: "text", text: turn.text } }
+    ? { type: "user_message_chunk", content: { type: "text", text: turn.text }, source_message_uuid: `omnicli-${turn.ts}` }
     : { type: "agent_message_chunk", content: { type: "text", text: turn.text } };
 }
 
