@@ -73,7 +73,8 @@ fn chat_blocked_default_bindings() -> [KeyBinding; 1] {
     [KeyBinding::default(
         KeyContext::ChatBlocked,
         KeySpec::char('c', KeyModifiers::CONTROL),
-        KeyAction::App(AppAction::Quit),
+        // Copies a selection first; quits only when nothing is selected.
+        KeyAction::App(AppAction::ClearInputOrQuit),
     )]
 }
 

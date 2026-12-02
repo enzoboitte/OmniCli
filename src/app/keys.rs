@@ -359,6 +359,15 @@ fn open_agents_from_empty_composer(app: &mut App) -> bool {
 }
 
 fn clear_input_or_quit(app: &mut App) -> bool {
+    if let Some(selection) = app.chat_selection.take() {
+        app.request_chat_repaint();
+        if !selection.text.is_empty() {
+            if let Err(error) = crate::app::clipboard::copy_text(&selection.text) {
+                tracing::warn!(%error, "failed to copy the conversation selection");
+            }
+            return true;
+        }
+    }
     if let Some(text) = app.input.selected_text() {
         app.input.clear_selection();
         if !text.is_empty() {

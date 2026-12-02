@@ -171,6 +171,8 @@ pub(in crate::app) fn create_app_with_settings_and_home(
         subagent: None,
         pending_submit: None,
         mouse_text_selection: false,
+        chat_selection: None,
+        chat_live_area: ratatui::layout::Rect::default(),
         paste: super::state::PasteState::default(),
         input_yank: Vec::new(),
         clipboard_paste: super::clipboard_image::ClipboardImagePaste::system(),

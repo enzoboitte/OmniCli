@@ -295,8 +295,14 @@ fn dispatch_mouse_by_view(app: &mut App, mouse: crossterm::event::MouseEvent) {
         SurfaceMode::Chat => {
             app.paste.clear_active_session();
             match mouse.kind {
-                crossterm::event::MouseEventKind::ScrollUp => app.chat_render.viewport.scroll(-3),
-                crossterm::event::MouseEventKind::ScrollDown => app.chat_render.viewport.scroll(3),
+                crossterm::event::MouseEventKind::ScrollUp => {
+                    app.chat_selection = None;
+                    app.chat_render.viewport.scroll(-3);
+                }
+                crossterm::event::MouseEventKind::ScrollDown => {
+                    app.chat_selection = None;
+                    app.chat_render.viewport.scroll(3);
+                }
                 crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                     if app.chat_render.viewport.is_reading()
                         && app.chat_render.composer.reading_button_row == Some(mouse.row) =>
@@ -305,11 +311,44 @@ fn dispatch_mouse_by_view(app: &mut App, mouse: crossterm::event::MouseEvent) {
                 }
                 crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                     if app.composer_access().can_edit()
-                        && app.input.mouse_press(mouse.column, mouse.row) => {}
+                        && app.input.mouse_press(mouse.column, mouse.row) =>
+                {
+                    app.chat_selection = None;
+                }
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                    let area = app.chat_live_area;
+                    // Committed history above the live rows belongs to the terminal;
+                    // reading mode redraws it in the viewport so it can be selected.
+                    if mouse.row < area.top() && !app.chat_render.viewport.is_reading() {
+                        app.chat_render.viewport.pause();
+                    }
+                    let inside = mouse.row < area.bottom();
+                    app.chat_selection = inside.then(|| {
+                        crate::app::chat_selection::ChatSelection::start(mouse.column, mouse.row)
+                    });
+                }
                 crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
                     if app.input.mouse_drag(mouse.column, mouse.row) => {}
+                crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+                    if app.chat_selection.as_ref().is_some_and(|s| s.dragging) =>
+                {
+                    if let Some(selection) = app.chat_selection.as_mut() {
+                        selection.cursor = (mouse.column, mouse.row);
+                    }
+                }
                 crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
                     if app.input.mouse_release() => {}
+                crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                    if app.chat_selection.is_some() =>
+                {
+                    if let Some(selection) = app.chat_selection.as_mut() {
+                        selection.dragging = false;
+                        selection.cursor = (mouse.column, mouse.row);
+                    }
+                    if app.chat_selection.as_ref().is_some_and(|s| s.anchor == s.cursor) {
+                        app.chat_selection = None;
+                    }
+                }
                 _ => return,
             }
             app.request_chat_repaint();

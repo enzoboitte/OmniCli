@@ -893,6 +893,7 @@ struct PreparedDrawLog<'a> {
 
 fn complete_draw(app: &mut App, completion: DrawCompletion) {
     app.chat_render.live_region.anchor_valid = true;
+    app.chat_live_area = completion.live_area;
     app.chat_render.live_region.total_rows =
         u16::try_from(completion.live_rows_total).unwrap_or(u16::MAX);
     app.chat_render.live_region.hidden_rows_above =
@@ -1448,6 +1449,9 @@ fn render_mutable_frame(
     }
     if !editor.is_empty() {
         render_composer_editor(frame, app, &composer.editor, editor);
+    }
+    if let Some(selection) = app.chat_selection.as_mut() {
+        selection.apply(frame.buffer_mut(), live);
     }
 }
 

@@ -87,6 +87,10 @@ pub struct App {
     pub pending_submit: Option<InputSnapshot>,
     /// Mouse capture released so the terminal can select conversation text.
     pub mouse_text_selection: bool,
+    /// Conversation text selected with the mouse inside the app.
+    pub chat_selection: Option<crate::app::chat_selection::ChatSelection>,
+    /// Screen area of the conversation rows in the last frame.
+    pub chat_live_area: ratatui::layout::Rect,
     /// Paste ingestion state: burst detection, queued chunks, session tracking.
     pub paste: PasteState,
     /// Locally killed content, including the payload owned by each atom.
@@ -297,6 +301,8 @@ impl App {
             subagent: None,
             pending_submit: None,
             mouse_text_selection: false,
+            chat_selection: None,
+            chat_live_area: ratatui::layout::Rect::default(),
             paste: PasteState::default(),
             input_yank: Vec::new(),
             // Tests never reach the system clipboard unless they install a reader.

@@ -3376,6 +3376,30 @@ fn repeated_ctrl_c_escalates_requested_shutdown() {
 }
 
 #[test]
+fn pressing_committed_history_selects_it_in_reading_and_ctrl_c_keeps_the_app_open() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut app = make_test_app();
+    app.chat_live_area = ratatui::layout::Rect::new(0, 8, 80, 10);
+    let mouse = |kind, row| {
+        Event::Mouse(MouseEvent { kind, column: 3, row, modifiers: KeyModifiers::NONE })
+    };
+    handle_terminal_event(&mut app, mouse(MouseEventKind::Down(MouseButton::Left), 2));
+    assert!(app.chat_render.viewport.is_reading());
+    handle_terminal_event(&mut app, mouse(MouseEventKind::Drag(MouseButton::Left), 5));
+    handle_terminal_event(&mut app, mouse(MouseEventKind::Up(MouseButton::Left), 5));
+    let selection = app.chat_selection.as_mut().expect("drag keeps a selection");
+    assert_eq!((selection.anchor, selection.cursor, selection.dragging), ((3, 2), (3, 5), false));
+    selection.text = "history".to_owned();
+
+    handle_terminal_event(
+        &mut app,
+        Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+    );
+    assert!(!app.shutdown_requested());
+    assert!(app.chat_selection.is_none());
+}
+
+#[test]
 fn ctrl_c_clears_local_draft_before_quitting() {
     let mut app = make_test_app();
     app.input.set_text("draft");

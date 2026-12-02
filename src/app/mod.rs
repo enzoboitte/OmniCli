@@ -5,6 +5,7 @@ pub(crate) mod agents;
 pub(crate) mod auth;
 mod btw;
 mod cache_policy;
+pub(crate) mod chat_selection;
 pub(crate) mod claude_cli;
 pub(crate) mod clipboard;
 pub(crate) mod clipboard_image;
