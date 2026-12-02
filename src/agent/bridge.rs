@@ -80,6 +80,11 @@ impl BridgeLauncher {
         if std::env::var_os("NODE_COMPILE_CACHE").is_none() {
             cmd.env("NODE_COMPILE_CACHE", std::env::temp_dir().join("omnicli-node-compile-cache"));
         }
+        // Trust the OS certificate store (Node and Bun), so providers behind a TLS-inspecting
+        // corporate proxy connect.
+        if std::env::var_os("NODE_USE_SYSTEM_CA").is_none() {
+            cmd.env("NODE_USE_SYSTEM_CA", "1");
+        }
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.kill_on_drop(true);

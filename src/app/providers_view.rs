@@ -20,8 +20,6 @@ pub(crate) const KINDS: [ProviderKind; 7] = [
     ProviderKind::Ollama,
     ProviderKind::LlamaCpp,
 ];
-const DEFAULT_LIBRECHAT_URL: &str = "https://chat.michelin.com/api/agents/v1";
-
 /// One row of the provider list.
 pub(crate) struct ProviderRow {
     pub name: String,
@@ -140,7 +138,7 @@ impl ProviderForm {
             ProviderKind::GithubCopilot => {
                 "Empty: the GitHub account already logged in on this computer"
             }
-            ProviderKind::LibreChat => "Empty: https://chat.michelin.com/api/agents/v1",
+            ProviderKind::LibreChat => "Required: https://<your LibreChat host>/api/agents/v1",
             ProviderKind::OpenAi => "Empty: the OpenAI API",
             ProviderKind::Ollama => "Empty: local Ollama (http://localhost:11434)",
             ProviderKind::LlamaCpp => "Empty: local llama.cpp server",
@@ -579,11 +577,10 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
     } else {
         ""
     };
-    let target = if target.is_empty() {
-        (form.kind == ProviderKind::LibreChat).then(|| DEFAULT_LIBRECHAT_URL.to_owned())
-    } else {
-        Some(target.to_owned())
-    };
+    if target.is_empty() && form.kind == ProviderKind::LibreChat {
+        return Err("The Agents API URL of the LibreChat instance is required.".to_owned());
+    }
+    let target = (!target.is_empty()).then(|| target.to_owned());
     let (base_url, account) = if form.kind == ProviderKind::GithubCopilot {
         (None, target)
     } else {
