@@ -68,6 +68,16 @@ export async function getSessionTranscriptMessages(
     const record = records.get(message.uuid);
     const rawResult = record?.toolUseResult ?? record?.tool_use_result;
     const timestamp = record?.timestamp;
+    // The SDK drops the text of local command output; replay it as the
+    // user-shaped command output record the presentation layer understands.
+    if (message.type === "system" && record?.subtype === "local_command" && typeof record.content === "string") {
+      return {
+        ...message,
+        type: "user",
+        message: { role: "user", content: record.content },
+        ...(timestamp === undefined ? {} : { timestamp }),
+      } as SessionMessage;
+    }
     return {
       ...message,
       ...(rawResult === undefined ? {} : { tool_use_result: rawResult }),
