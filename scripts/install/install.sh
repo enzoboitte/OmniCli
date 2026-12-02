@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-repo_owner="srothgan"
-repo_name="omni-code-cli"
+repo_owner="enzoboitte"
+repo_name="OmniCli"
 repo_slug="$repo_owner/$repo_name"
 root_package="omni-code-cli"
 download_retry_count=3
@@ -897,7 +897,7 @@ require_glibc() {
   if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | sed -n '1p' | grep -qi 'glibc\|gnu libc'; then
     return
   fi
-  die "unsupported Linux libc: install script archives currently require glibc. Use npm or build from source on musl systems."
+  die "unsupported Linux libc: install script archives currently require glibc. Build from source on musl systems."
 }
 
 archive_name_for_target() {

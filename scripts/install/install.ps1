@@ -17,8 +17,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$RepoOwner = "srothgan"
-$RepoName = "omni-code-cli"
+$RepoOwner = "enzoboitte"
+$RepoName = "OmniCli"
 $RepoSlug = "$RepoOwner/$RepoName"
 $RootPackage = "omni-code-cli"
 $DownloadRetryCount = 3

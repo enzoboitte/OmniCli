@@ -3,6 +3,7 @@ import { emitSessionPluginInventory } from "./plugin_inventory.js";
 import {
   listSessions,
   type ListSessionsOptions,
+  type SDKSessionInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import { writeSync } from "node:fs";
 import type {
@@ -92,6 +93,22 @@ export function setSessionListingDir(dir: string | undefined): void {
 
 export function currentSessionListOptions(): ListSessionsOptions {
   return buildSessionListOptions(sessionListingDir);
+}
+
+let pendingListing: { key: string; sessions: Promise<SDKSessionInfo[]> } | undefined;
+
+/** Lists the sessions of the listing directory; callers that overlap share one read. */
+export function listCurrentSessions(): Promise<SDKSessionInfo[]> {
+  const options = currentSessionListOptions();
+  const key = JSON.stringify(options);
+  if (pendingListing?.key === key) return pendingListing.sessions;
+  const listing = { key, sessions: listSessions(options) };
+  pendingListing = listing;
+  const clear = (): void => {
+    if (pendingListing === listing) pendingListing = undefined;
+  };
+  listing.sessions.then(clear, clear);
+  return listing.sessions;
 }
 
 export function writeEvent(event: BridgeEvent, requestId?: string): void {
@@ -502,7 +519,7 @@ export async function emitSessionsList(requestId?: string): Promise<void> {
     },
   });
   try {
-    const sdkSessions = await listSessions(currentSessionListOptions());
+    const sdkSessions = await listCurrentSessions();
     const known = new Set(sdkSessions.map((info) => info.sessionId));
     const sessions = [...mapSdkSessions(sdkSessions, SESSION_LIST_LIMIT), ...listStoredSessions(sessionListingDir, known)]
       .sort((a, b) => b.last_modified_ms - a.last_modified_ms)

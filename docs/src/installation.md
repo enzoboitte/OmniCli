@@ -6,11 +6,11 @@ Install the Claude Code CLI and keep `claude` on `PATH` for the account and mana
 
 The recommended script install includes the application and its runtime dependencies. It does not require a Rust toolchain, Node.js, npm, or a separate Bun installation.
 
-Script archives and npm payloads support Linux x64/arm64 with glibc, Windows x64/arm64, and macOS x64/arm64. Linux musl distributions need a [source build](development.md).
+Release archives support Linux x64/arm64 with glibc, Windows x64/arm64, and macOS x64/arm64. Linux musl distributions need a [source build](development.md).
 
 ## Install Script
 
-Install scripts are available in GitHub Releases starting with `v0.14.0` and are the recommended install path. They install a self-contained release without requiring npm, Node.js, or Bun on the user's machine.
+The install scripts download prebuilt archives from the [GitHub Releases](https://github.com/enzoboitte/OmniCli/releases) of `enzoboitte/OmniCli`. They install a self-contained release without requiring npm, Node.js, or Bun on the user's machine. Omni Code CLI is not published to npm.
 
 The scripts download a complete release archive from GitHub, verify the release archive integrity, install the native binary with the bundled private Bun runtime, Agent SDK bridge, and production `node_modules`, then run a quiet `omnicli --version` check. Download diagnostics and strict runtime diagnostics are available with the opt-in verify flag.
 
@@ -37,34 +37,18 @@ omnicli doctor
 
 The first command should print the installed version. Review any failed doctor checks before starting; authentication failures have a separate [recovery guide](troubleshooting.md#login-and-authentication-failures). Continue with [Your first session](usage.md) once the command is available.
 
-## Install From npm
-
-npm remains supported for users who prefer package-manager ownership of the global command:
-
-```bash
-npm install -g omni-code-cli
-omnicli --version
-omnicli
-```
-
-The npm option requires Node.js 24 and npm to install and run its JavaScript launcher. The package owns the `omnicli` command, selects the matching platform payload with npm optional dependencies, and includes the private Bun runtime used by the Agent SDK bridge. A Rust toolchain and separate Bun installation are not required. No install-time binary download or `postinstall` script is used.
-
-After installing through npm, follow [Verify and start](#verify-and-start).
-
 ## Advanced script installation
-
-The options below apply to the script installer. For npm, use npm to select and manage the installed package version.
 
 ### Pinning a Release
 
 Use `OMNICLI_RELEASE` to install a specific release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | OMNICLI_RELEASE=v0.14.0 sh
+curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | OMNICLI_RELEASE=v0.16.4 sh
 ```
 
 ```powershell
-$env:OMNICLI_RELEASE = "v0.14.0"
+$env:OMNICLI_RELEASE = "v0.16.4"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1' | iex"
 ```
 
@@ -81,11 +65,11 @@ When the selected version is already installed, an interactive installation asks
 Use `--yes` or `-Yes` to approve an intentional same-version reinstall, for example to repair an installation:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | sh -s -- --release v0.14.0 --yes
+curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | sh -s -- --release v0.16.4 --yes
 ```
 
 ```powershell
-.\install.ps1 -Release v0.14.0 -Yes
+.\install.ps1 -Release v0.16.4 -Yes
 ```
 
 Update mode always treats an already-installed selected version as a successful no-op, even though update mode otherwise runs non-interactively. With the default `latest` selection, the installer must first request GitHub Release metadata to resolve the release tag; the same-version guard still runs before downloading `SHA256SUMS` or the release archive.
@@ -132,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 If you download the script first, PowerShell flags are also available:
 
 ```powershell
-.\install.ps1 -Release v0.14.0 -InstallDir "$env:LOCALAPPDATA\Programs\omnicli" -NoModifyPath
+.\install.ps1 -Release v0.16.4 -InstallDir "$env:LOCALAPPDATA\Programs\omnicli" -NoModifyPath
 ```
 
 Other PowerShell flags available when the script is downloaded first:
@@ -189,6 +173,8 @@ The Windows app directory is added to the user `Path` unless path modification i
 
 ## Switching Install Methods
 
+Omni Code CLI is distributed only through the install scripts and GitHub Releases. The installers still recognize a global npm install of the `omni-code-cli` package left over from an earlier setup.
+
 `omnicli` is resolved by normal `PATH` order. npm and script installs use different app layouts, and one method does not automatically own files created by the other. If both are installed, whichever `omnicli` appears first on `PATH` runs.
 
 After verifying a new installation, the installer reports recognized other script installations on `PATH` and offers to uninstall each one with `y Yes / N No`. The question names the exact app directory; another copy is not necessarily older. Confirming removes that copy and its owned launcher, manual links, and managed PATH configuration where applicable. Unknown copies receive manual guidance, and installations whose directories overlap the current app or launcher are kept. Different PATH spellings, symlinks, and junctions pointing to the current installation do not produce a duplicate-install prompt.
@@ -220,12 +206,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubu
 Remove-Item Env:\OMNICLI_REMOVE_NPM
 ```
 
-To switch from the install script back to npm, [uninstall](#uninstall) the script layout first, then install from npm:
-
-```bash
-npm install -g omni-code-cli
-```
-
 The installers do not silently remove the other install method because that would delete files outside their ownership and can be surprising in managed environments. For non-interactive installs, use `--remove-npm` / `OMNICLI_REMOVE_NPM=1` when you want the script installer to remove the npm install, or `--keep-npm` / `OMNICLI_KEEP_NPM=1` when you want it kept without prompting.
 
 If the wrong `omnicli` runs after switching methods, see [Troubleshooting](troubleshooting.md).
@@ -254,7 +234,7 @@ Remove-Item Env:\OMNICLI_UNINSTALL
 
 The script uninstall path removes the script install directory, removes the Unix launcher when it points at that directory, and removes installer-managed PATH entries where supported. It refuses to delete an app directory that does not look like a `omni-code-cli` script install.
 
-An npm install is owned by npm and is removed with npm:
+A legacy npm install is owned by npm and is removed with npm:
 
 ```bash
 npm uninstall -g omni-code-cli
@@ -267,8 +247,6 @@ Include:
 - install method
 - OS and architecture
 - terminal
-- `npm --version`, for npm installs
-- `npm config get omit`, for npm installs
 - `omnicli --version`
 - `omnicli doctor --json`
 - the command you ran

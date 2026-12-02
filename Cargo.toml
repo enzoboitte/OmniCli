@@ -80,6 +80,8 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+# Dependencies (syntax highlighting, markdown, terminal) run optimized even in debug builds.
+opt-level = 2
 
 [profile.dev.build-override]
 debug = false

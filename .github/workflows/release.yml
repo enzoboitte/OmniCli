@@ -1,17 +1,26 @@
 name: Release
 
+# Publishes a GitHub Release with the install archives and SHA256SUMS that
+# scripts/install/install.sh and scripts/install/install.ps1 download.
+#
+# Cut a release by bumping the version in Cargo.toml, committing, and pushing a
+# matching tag: git tag v0.16.4 && git push origin v0.16.4
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - "Cargo.toml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (vX.Y.Z). Defaults to v<Cargo.toml version>. Created on the selected commit when it does not exist yet."
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -21,7 +30,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
-      should_release: ${{ steps.gate.outputs.should_release }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,19 +39,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - name: Require main branch
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Release publishing is only allowed from refs/heads/main. Current ref: $GITHUB_REF"
-            exit 1
-          fi
-
-      - name: Read crate version
+      - name: Resolve tag and check it matches Cargo.toml
         id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
@@ -50,69 +52,43 @@ jobs:
             echo "::error::Invalid Cargo.toml package version: $VERSION"
             exit 1
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Release version: $VERSION"
 
-      - name: Determine whether a release is needed
-        id: gate
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "$TAG" >/dev/null 2>&1; then
-            echo "::notice::Crate version matches existing tag $TAG; nothing to release. Skipping."
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
           else
-            echo "Release tag $TAG is new; proceeding with release."
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            TAG="${INPUT_TAG:-v$VERSION}"
           fi
 
-      - name: Require new npm versions
-        if: steps.gate.outputs.should_release == 'true'
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}"
-          check_recoverable() {
-            local package_name="$1"
-            local output
-            local status
-            set +e
-            output=$(npm view "${package_name}@${VERSION}" version --json 2>&1)
-            status=$?
-            set -e
-            if [ "$status" -eq 0 ]; then
-              echo "NOTICE: ${package_name}@${VERSION} already exists; its publish job will skip it"
-              return
-            fi
-            if ! printf '%s\n' "$output" | grep -q 'E404'; then
-              echo "::error::Could not verify npm package state for ${package_name}@${VERSION}"
-              echo "$output"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match Cargo.toml version $VERSION. Bump Cargo.toml to the tag version (or tag v$VERSION) and try again."
+            exit 1
+          fi
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TAG_SHA=$(git rev-parse "refs/tags/$TAG^{commit}")
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $TAG points to $TAG_SHA, but this run builds $GITHUB_SHA. Run the workflow from the tag."
               exit 1
             fi
-            echo "OK: ${package_name}@${VERSION} is not published"
-          }
+          fi
 
-          check_recoverable "omni-code-cli"
-          check_recoverable "@enzoboitte/OmniCli-darwin-arm64"
-          check_recoverable "@enzoboitte/OmniCli-darwin-x64"
-          check_recoverable "@enzoboitte/OmniCli-linux-arm64-gnu"
-          check_recoverable "@enzoboitte/OmniCli-linux-x64-gnu"
-          check_recoverable "@enzoboitte/OmniCli-win32-arm64-msvc"
-          check_recoverable "@enzoboitte/OmniCli-win32-x64-msvc"
+          case "$VERSION" in
+            *-*) PRERELEASE=true ;;
+            *) PRERELEASE=false ;;
+          esac
+
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release $TAG (version $VERSION, prerelease=$PRERELEASE) from $GITHUB_SHA"
 
       - name: Validate Bun runtime manifest
-        if: steps.gate.outputs.should_release == 'true'
-        run: node scripts/runtime/stage-bun-runtime.mjs --check --verify-upstream
-
-  agent-sdk-preflight:
-    needs: [verify]
-    if: needs.verify.outputs.should_release == 'true'
-    uses: ./.github/workflows/_agent-sdk.yml
-    permissions:
-      contents: read
+        run: node scripts/runtime/stage-bun-runtime.mjs --check
 
   build-binaries:
-    needs: [verify, agent-sdk-preflight]
+    needs: [verify]
     name: Build ${{ matrix.target }}
     uses: ./.github/workflows/_release-build.yml
     permissions:
@@ -166,7 +142,6 @@ jobs:
 
   stage-bun-runtimes:
     needs: [verify]
-    if: needs.verify.outputs.should_release == 'true'
     name: Stage bundled Bun runtimes
     runs-on: ubuntu-latest
     steps:
@@ -187,9 +162,9 @@ jobs:
           path: dist-platform/*/bin/omnicli-bridge-bun*
           if-no-files-found: error
 
-  assemble-npm-packages:
-    needs: [verify, agent-sdk-preflight, build-binaries, stage-bun-runtimes]
-    name: Assemble release package set
+  assemble-install-archives:
+    needs: [verify, build-binaries, stage-bun-runtimes]
+    name: Assemble install archives
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -202,7 +177,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
           cache: npm
           cache-dependency-path: package-lock.json
 
@@ -235,71 +209,43 @@ jobs:
           node scripts/runtime/stage-bun-runtime.mjs --check
           node scripts/runtime/verify-staged-bun-runtimes.mjs
 
-      - name: Assemble npm package directories
-        run: node scripts/npm/generate-npm-packages.mjs --version "${{ needs.verify.outputs.version }}"
-
-      - name: Verify npm package layout
-        run: node scripts/npm/verify-npm-packages.mjs --version "${{ needs.verify.outputs.version }}"
-
       - name: Generate install archives
         run: node scripts/install/generate-install-archives.mjs --version "${{ needs.verify.outputs.version }}"
 
       - name: Verify install archives
         run: node scripts/install/verify-install-archives.mjs --version "${{ needs.verify.outputs.version }}"
 
-      - name: Pack npm tarballs
-        run: |
-          set -euo pipefail
-          mkdir -p dist-pack
-          npm pack ./dist-npm/darwin-arm64 --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/darwin-x64 --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/linux-arm64-gnu --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/linux-x64-gnu --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/win32-arm64-msvc --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/win32-x64-msvc --pack-destination ./dist-pack --json
-          npm pack ./dist-npm/root --pack-destination ./dist-pack --json
-
-      - name: Generate release bundle
-        run: node scripts/release/generate-release-bundle.mjs --version "${{ needs.verify.outputs.version }}"
-
-      - name: Verify release bundle
-        run: node scripts/release/verify-release-bundle.mjs --version "${{ needs.verify.outputs.version }}"
-
+      # The installers look up "dist-install/<archive>" in SHA256SUMS.
       - name: Generate SHA256SUMS
         run: |
           set -euo pipefail
-          VERSION="${{ needs.verify.outputs.version }}"
           mapfile -t public_assets < <(find dist-install -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | sort)
-          public_assets+=("omni-code-cli-${VERSION}-release-bundle.tar.gz")
+          if [ "${#public_assets[@]}" -ne 6 ]; then
+            echo "::error::Expected 6 install archives, found ${#public_assets[@]}"
+            exit 1
+          fi
           sha256sum "${public_assets[@]}" > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Attest public release assets
+      - name: Attest release assets
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
             dist-install/*.tar.gz
             dist-install/*.zip
-            omni-code-cli-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
             SHA256SUMS
 
-      - name: Upload release package set
+      - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
+          name: release-assets-${{ needs.verify.outputs.version }}
           path: |
-            dist-assets/
-            dist-npm/manifests/
-            dist-pack/
             dist-install/
-            omni-code-cli-${{ needs.verify.outputs.version }}-release-bundle.tar.gz
-            release-manifest.json
             SHA256SUMS
-            SHA256SUMS.internal
           if-no-files-found: error
 
-  smoke-test-packages:
-    needs: [verify, assemble-npm-packages]
+  smoke-install-archives:
+    needs: [verify, assemble-install-archives]
     name: Smoke ${{ matrix.package_dir }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -324,205 +270,30 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
+          package-manager-cache: false
 
-      - name: Install root runtime dependencies for registry smoke
-        run: npm ci --omit=dev --ignore-scripts
-
-      - name: Download release package set
+      - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
+          name: release-assets-${{ needs.verify.outputs.version }}
           path: .
-
-      - name: Smoke-test installed npm tarballs
-        run: node scripts/npm/smoke-npm-package-install.mjs --platform "${{ matrix.package_dir }}" --use-existing-tarballs --real-binary --no-system-runtime
-
-      - name: Smoke-test global npm install from temp registry
-        run: node scripts/npm/smoke-npm-package-install.mjs --platform "${{ matrix.package_dir }}" --use-existing-tarballs --registry-smoke --real-binary --no-system-runtime
 
       - name: Smoke-test install archive
-        run: node scripts/install/smoke-install-archive.mjs --platform "${{ matrix.package_dir }}" --real-binary --no-system-runtime
+        run: node scripts/install/smoke-install-archive.mjs --platform "${{ matrix.package_dir }}" --version "${{ needs.verify.outputs.version }}" --real-binary --no-system-runtime
 
-  verify-release-attestations:
-    needs: [verify, smoke-test-packages]
-    name: Verify release attestations
+  publish-github-release:
+    needs: [verify, smoke-install-archives]
+    name: Publish GitHub Release
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Download release package set
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
-          path: .
-
-      - name: Verify build provenance attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          signer_workflow="enzoboitte/OmniCli/.github/workflows/_release-build.yml@refs/heads/main"
-          gh attestation verify dist-assets/omni-code-cli-x86_64-unknown-linux-gnu \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          gh attestation verify dist-assets/omni-code-cli-aarch64-unknown-linux-gnu \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          gh attestation verify dist-assets/omni-code-cli-x86_64-pc-windows-msvc.exe \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          gh attestation verify dist-assets/omni-code-cli-aarch64-pc-windows-msvc.exe \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          gh attestation verify dist-assets/omni-code-cli-x86_64-apple-darwin \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-          gh attestation verify dist-assets/omni-code-cli-aarch64-apple-darwin \
-            --repo enzoboitte/OmniCli \
-            --signer-workflow "$signer_workflow" \
-            --source-ref refs/heads/main \
-            --deny-self-hosted-runners
-
-      - name: Verify public release asset attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          signer_workflow="enzoboitte/OmniCli/.github/workflows/release.yml@refs/heads/main"
-          VERSION="${{ needs.verify.outputs.version }}"
-          for subject in \
-            dist-install/*.tar.gz \
-            dist-install/*.zip \
-            "omni-code-cli-${VERSION}-release-bundle.tar.gz" \
-            SHA256SUMS
-          do
-            gh attestation verify "$subject" \
-              --repo enzoboitte/OmniCli \
-              --signer-workflow "$signer_workflow" \
-              --source-ref refs/heads/main \
-              --deny-self-hosted-runners
-          done
-
-  publish-platform-packages:
-    needs: [verify, verify-release-attestations]
-    name: Publish platform npm packages
-    runs-on: ubuntu-latest
-    environment: npm-release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
-
-      - name: Download release package set
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
-          path: .
-
-      - name: Ensure npm supports trusted publishing
-        run: |
-          npm install -g npm@11
-          npm --version
-
-      - name: Dry-run npm tarball publish
-        run: node scripts/npm/dry-run-npm-publish.mjs --pack-dir dist-pack --version "${{ needs.verify.outputs.version }}"
-
-      - name: Publish platform tarballs
-        run: node scripts/npm/publish-npm-platform-packages.mjs --pack-dir dist-pack --ledger-dir dist-publish-ledger --version "${{ needs.verify.outputs.version }}"
-
-      - name: Upload platform publish ledger
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: npm-platform-publish-ledger-${{ needs.verify.outputs.version }}
-          path: dist-publish-ledger/
-          if-no-files-found: error
-
-  publish-root-package:
-    needs: [verify, publish-platform-packages]
-    name: Publish root npm package
-    runs-on: ubuntu-latest
-    environment: npm-release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
-
-      - name: Download release package set
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
-          path: .
-
-      - name: Ensure npm supports trusted publishing
-        run: |
-          npm install -g npm@11
-          npm --version
-
-      - name: Publish root tarball
-        run: |
-          set -euo pipefail
-          VERSION="${{ needs.verify.outputs.version }}"
-          package_name="omni-code-cli"
-          tarball="./dist-pack/omni-code-cli-${{ needs.verify.outputs.version }}.tgz"
-          if [ ! -f "$tarball" ]; then
-            echo "::error::Missing npm package tarball: $tarball"
-            exit 1
-          fi
-
-          set +e
-          output="$(npm view "${package_name}@${VERSION}" version --json 2>&1)"
-          status=$?
-          set -e
-          if [ "$status" -eq 0 ]; then
-            echo "SKIP: ${package_name}@${VERSION} already published"
-            exit 0
-          fi
-          if ! printf '%s\n' "$output" | grep -q 'E404'; then
-            echo "::error::Could not inspect npm package state for ${package_name}@${VERSION}"
-            echo "$output"
-            exit 1
-          fi
-
-          npm publish "$tarball" --access public
-
-  create-github-release:
-    needs: [verify, publish-root-package]
-    name: Create draft GitHub Release
-    runs-on: ubuntu-latest
-    environment: npm-release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
-      - name: Download release package set
+      - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: release-package-set-${{ needs.verify.outputs.version }}
+          name: release-assets-${{ needs.verify.outputs.version }}
           path: .
 
       - name: Create release notes
@@ -531,49 +302,82 @@ jobs:
           VERSION="${{ needs.verify.outputs.version }}"
           awk '/^## \['"$VERSION"'\]/{found=1; next} found && /^## \[/{exit} found{print}' CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
-            {
-              echo "Release ${{ needs.verify.outputs.tag }}"
-              echo
-              echo "Automated npm platform-package release for omni-code-cli $VERSION."
-            } > release-notes.md
+            echo "Omni Code CLI $VERSION." > release-notes.md
+          fi
+          cat >> release-notes.md <<'EOF'
+
+          ## Install
+
+          macOS and Linux:
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.sh | sh
+          ```
+
+          Windows (PowerShell):
+
+          ```powershell
+          irm https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1 | iex
+          ```
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.verify.outputs.tag }}"
+          mapfile -t release_assets < <(find dist-install -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | sort)
+          release_assets+=(SHA256SUMS)
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing its assets."
+            gh release upload "$TAG" "${release_assets[@]}" --clobber
+            exit 0
           fi
 
-      - name: Create annotated tag
-        run: |
-          set -euo pipefail
-          TAG="${{ needs.verify.outputs.tag }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "Release $TAG"
-          git push origin "$TAG"
+          prerelease_flag=()
+          if [ "${{ needs.verify.outputs.prerelease }}" = "true" ]; then
+            prerelease_flag=(--prerelease)
+          fi
 
-      - name: Create draft GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          TAG="${{ needs.verify.outputs.tag }}"
-          VERSION="${{ needs.verify.outputs.version }}"
-          mapfile -t release_assets < <(find dist-install -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | sort)
-          release_assets+=("omni-code-cli-${VERSION}-release-bundle.tar.gz")
-          release_assets+=(SHA256SUMS)
           gh release create "$TAG" "${release_assets[@]}" \
-            --draft \
-            --verify-tag \
+            --target "$GITHUB_SHA" \
             --title "$TAG" \
-            --notes-file release-notes.md
+            --notes-file release-notes.md \
+            "${prerelease_flag[@]}"
 
-  publish-github-release:
-    needs: [verify, create-github-release]
-    name: Publish GitHub Release
-    runs-on: ubuntu-latest
-    environment: npm-release
-    permissions:
-      contents: write
+  verify-installers:
+    needs: [verify, publish-github-release]
+    name: Install ${{ needs.verify.outputs.tag }} on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15, windows-latest]
     steps:
-      - name: Publish draft GitHub Release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run install.sh against the published release
+        if: runner.os != 'Windows'
         env:
-          GH_TOKEN: ${{ github.token }}
+          OMNICLI_NON_INTERACTIVE: "1"
+          OMNICLI_INSTALL_DIR: ${{ runner.temp }}/omnicli-app
+          OMNICLI_BIN_DIR: ${{ runner.temp }}/omnicli-bin
         run: |
           set -euo pipefail
-          gh release edit "${{ needs.verify.outputs.tag }}" --draft=false --repo enzoboitte/OmniCli
+          sh scripts/install/install.sh --release "${{ needs.verify.outputs.tag }}" --yes --no-modify-path
+          "$OMNICLI_BIN_DIR/omnicli" --version
+
+      - name: Run install.ps1 against the published release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OMNICLI_NON_INTERACTIVE: "1"
+          OMNICLI_INSTALL_DIR: ${{ runner.temp }}\omnicli-app
+        run: |
+          ./scripts/install/install.ps1 -Release "${{ needs.verify.outputs.tag }}" -Yes -NoModifyPath
+          $exe = Get-ChildItem -LiteralPath $env:OMNICLI_INSTALL_DIR -Recurse -Filter omnicli.exe | Select-Object -First 1
+          if (-not $exe) { throw "omnicli.exe was not installed under $env:OMNICLI_INSTALL_DIR" }
+          & $exe.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw "omnicli --version failed" }

@@ -9,7 +9,18 @@ An alternative terminal frontend for Claude Code, written in Rust. Your conversa
 
 ## About
 
-Omni Code CLI (`omnicli`) is a terminal UI for Claude Code built on [Ratatui](https://ratatui.rs/). It runs your sessions through Anthropic's official Agent SDK via a local bridge, with the same account, models, tools, file edits, permissions, MCP servers, skills and session history as Claude Code itself. Only the interface is different.
+Omni Code CLI (`omnicli`) is a terminal UI for Claude Code built on [Ratatui](https://ratatui.rs/). It runs your sessions through Anthropic's official Agent SDK via a local bridge, with the same account, models, tools, file edits, permissions, MCP servers, skills and session history as Claude Code itself.
+
+It is also multi-provider: the same session can switch between Claude and models from other providers, which keep the tools, file edits, permission prompts and session history.
+
+| Provider | Sign in with | API key |
+| --- | --- | --- |
+| Claude | Claude account (`claude /login`) | Optional (Anthropic API key) |
+| GitHub Copilot | One or several GitHub accounts | Optional (token) |
+| OpenAI | - | Required |
+| LibreChat (OpenAI-compatible agents API) | - | Required |
+| Ollama | - | Optional |
+| llama.cpp (`llama-server`) | - | Optional |
 
 <p align="center">
   <img src="assets/demo.gif" alt="Omni Code CLI explaining the terminal problems its native Rust interface solves" width="900">
@@ -21,7 +32,9 @@ Install the Claude Code CLI and keep `claude` on `PATH` for some functionality n
 
 ## Install
 
-### Install script (recommended, v0.14.0+)
+### Install script (recommended)
+
+The scripts download the latest prebuilt archive from [GitHub Releases](https://github.com/enzoboitte/OmniCli/releases). No Rust toolchain, Node.js, npm or Bun is needed.
 
 **macOS/Linux:**
 
@@ -35,16 +48,30 @@ curl -fsSL https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/ins
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://raw.githubusercontent.com/enzoboitte/OmniCli/main/scripts/install/install.ps1' | iex"
 ```
 
-<details>
-<summary><b>Already have Node.js 24+? Use npm instead</b></summary>
+Pin a version with `OMNICLI_RELEASE=v0.16.4` (or `--release v0.16.4` / `-Release v0.16.4`). Omni Code CLI is not published to npm.
+
+### Build from source
+
+Requires Rust (stable) and Node.js 24+.
 
 ```bash
-npm install -g omni-code-cli
+git clone https://github.com/enzoboitte/OmniCli.git
+cd OmniCli
+npm ci
+npm --prefix agent-sdk run build
+cargo build --release
+./target/release/omnicli
 ```
 
-<sub>The package ships prebuilt platform binaries and its own Bun runtime for the Agent SDK bridge, so no Rust toolchain, Bun install, or `postinstall` script is needed. Node.js 24+ is still required to run the `omnicli` launcher.</sub>
+Use the release build for daily use: it starts and renders noticeably faster than `target/debug/omnicli`.
 
-</details>
+### Publishing a release (maintainers)
+
+1. Set the new version in `Cargo.toml` (for example `0.16.5`) and commit it.
+2. Push a matching tag: `git tag v0.16.5 && git push origin v0.16.5`.
+3. The [Release workflow](.github/workflows/release.yml) builds every platform, creates the GitHub Release with its archives and `SHA256SUMS`, then checks the install scripts against it. It can also be started by hand from the Actions tab.
+
+The install commands above work as soon as the first release is published.
 
 See the [installation guide](https://enzoboitte.github.io/OmniCli/installation.html) for release pinning, custom install locations, switching install methods, uninstall, and troubleshooting.
 
@@ -54,7 +81,15 @@ See the [installation guide](https://enzoboitte.github.io/OmniCli/installation.h
 omnicli
 omnicli --model opus --permission-mode plan "Review this project"
 omnicli --continue
+omnicli --provider ollama --provider-model llama3.1
 ```
+
+Inside the app:
+
+- `/providers` adds, signs in to and removes providers (accounts or API keys).
+- `/model` lists the models of every connected provider; the last model you picked is used again at the next start.
+- `Shift+Tab` cycles the permission modes, including while a reply is streaming: Default, Accept edits, Plan, Auto (runs without asking) and Auto + Review (a second model approves or refuses each action from the context).
+- Click and drag over the conversation to select it; `Ctrl+C` copies the selection instead of quitting.
 
 Follow [Your first session](https://enzoboitte.github.io/OmniCli/usage.html) for a complete walkthrough. See the [CLI reference](https://enzoboitte.github.io/OmniCli/cli.html) for startup flags, shell completions and man pages.
 
@@ -70,7 +105,7 @@ Omni Code CLI renders inline. Finished messages and tool output are written into
 | Flicker while streaming | Can flicker | No | No |
 | Terminal search and tmux copy mode | Yes | Only after exporting from transcript mode | Yes |
 | Native text selection | Yes | Mouse is captured by default | Yes |
-| Mouse controls in the app | No | Yes | No |
+| Mouse controls in the app | No | Yes | Selection and copy |
 
 That makes it a good fit if you:
 
@@ -83,6 +118,7 @@ It is not a feature-for-feature copy of Claude Code. Some stock features are una
 
 ## What you get
 
+- **Multiple providers:** Claude, GitHub Copilot (several accounts), OpenAI, LibreChat, Ollama and llama.cpp in the same session, with streaming replies and an activity line that shows whether the model is thinking, writing a tool call, running a command or answering.
 - **Core Claude Code workflow:** tool calls, inline edit diffs, permission prompts, plan mode, subagents and background tasks, MCP authorization, skills and SDK slash commands.
 - **Session tools:** a searchable `/resume` picker with forking, `/rewind`, `/compact`, `/export` to Markdown, and `/btw` side questions while a turn runs.
 - **Fullscreen views when you want them:** a Git diff viewer (`/diff`), subagent view (`/agents`), settings (`/config`), status, usage and help. These open on demand and close back to the inline chat.
@@ -108,7 +144,7 @@ Development follows new Agent SDK releases and problems found in daily use. The 
 
 ## Limitations
 
-Startup is still constrained by the upstream Claude Agent SDK runtime that this TUI wraps. The Rust interface itself is fast, but end-to-end readiness can still take noticeable time before a session is fully available. Improving that remains an active area of work.
+The interface draws its first frame in about 0.3 s, but a session is ready only once the Claude Code process has started (about 1 to 2 s, longer on the first launch after an install or a build while antivirus software scans the new binaries). The session list and the provider catalogs load in parallel with it.
 
 ## Billing
 

@@ -76,6 +76,10 @@ impl BridgeLauncher {
         let mut cmd = Command::new(&self.runtime_path);
         cmd.arg(&self.script_path);
         cmd.env("OMNICLI_BRIDGE_DIAGNOSTICS", if bridge_diagnostics_enabled { "1" } else { "0" });
+        // Node reuses the compiled bridge code between launches, which shortens startup.
+        if std::env::var_os("NODE_COMPILE_CACHE").is_none() {
+            cmd.env("NODE_COMPILE_CACHE", std::env::temp_dir().join("omnicli-node-compile-cache"));
+        }
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.kill_on_drop(true);

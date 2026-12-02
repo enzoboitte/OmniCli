@@ -2,6 +2,7 @@ import {
   getSessionMessages,
   listSessions,
   renameSession,
+  type SDKSessionInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { BridgeCommand } from "../types.js";
 import { sessionPluginFolders } from "./plugin_inventory.js";
@@ -10,6 +11,7 @@ import {
   emitSessionResumeFailed,
   emitSessionsList,
   failConnection,
+  listCurrentSessions,
   setSessionListingDir,
   slashError,
   writeEvent,
@@ -227,7 +229,8 @@ async function initialize(
     },
     requestId,
   );
-  await emitSessionsList(requestId);
+  // The list is read while the first session starts, which shares the same read.
+  void emitSessionsList(requestId);
 }
 
 async function create(
@@ -250,10 +253,10 @@ async function create(
     if (command.resume) {
       throw new Error("continue_session cannot be combined with resume");
     }
-    const recent = (await listSessions(currentSessionListOptions()))
-      .sort((a, b) => b.lastModified - a.lastModified)[0];
+    const listed = await listCurrentSessions();
+    const recent = [...listed].sort((a, b) => b.lastModified - a.lastModified)[0];
     if (recent) {
-      await resume({ command: "resume_session", session_id: recent.sessionId, launch_settings: command.launch_settings }, requestId);
+      await resume({ command: "resume_session", session_id: recent.sessionId, launch_settings: command.launch_settings }, requestId, listed);
       return;
     }
   }
@@ -270,6 +273,7 @@ async function create(
 async function resume(
   command: Extract<LifecycleCommand, { command: "resume_session" }>,
   requestId: string | undefined,
+  listed?: SDKSessionInfo[],
 ): Promise<void> {
   bridgeLogger.info({
     target: LOG_TARGETS.APP_SESSION,
@@ -280,7 +284,7 @@ async function resume(
     sessionId: command.session_id,
   });
   try {
-    const sdkSessions = await listSessions(currentSessionListOptions());
+    const sdkSessions = listed ?? (await listCurrentSessions());
     const matched = sdkSessions.find(
       (entry) => entry.sessionId === command.session_id,
     );
