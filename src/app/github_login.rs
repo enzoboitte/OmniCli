@@ -11,8 +11,9 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// OAuth app of the GitHub Copilot editor plugins; its tokens are accepted by Copilot.
-const CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
+/// OAuth app of the GitHub Copilot CLI (`copilot login`). Its `gho_` tokens unlock the
+/// CLI model picker; tokens of the editor-plugin GitHub App list no selectable model.
+const CLIENT_ID: &str = "Ov23ctDVkRmgkPke0Mmm";
 const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const USER_URL: &str = "https://api.github.com/user";

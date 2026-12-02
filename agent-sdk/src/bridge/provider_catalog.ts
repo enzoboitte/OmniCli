@@ -568,6 +568,9 @@ function createCopilotBackend(): ProviderBackend {
         name: model.name,
         efforts: (model as { supportedReasoningEfforts?: string[] }).supportedReasoningEfforts ?? [],
       }));
+      if (models.length === 0 && endpoint.token?.startsWith("ghu_")) {
+        throw new Error("this sign-in token lists no Copilot model: remove the account and sign in again from /providers");
+      }
       return { login: auth.login ?? endpoint.account ?? "GitHub", models };
     },
     async copilotQuota(endpoint) {
