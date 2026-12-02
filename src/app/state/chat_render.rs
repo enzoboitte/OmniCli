@@ -133,6 +133,8 @@ pub struct ComposerRenderState {
     pub caret_row: u16,
     pub caret_col: u16,
     pub last_rendered_rows: u16,
+    /// Terminal row of the "back to bottom" button while reading earlier output.
+    pub reading_button_row: Option<u16>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

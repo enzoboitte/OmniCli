@@ -781,6 +781,11 @@ fn record_viewport_anchor(
         rows.rows().len().saturating_sub(visible)
     };
     app.chat_render.viewport.record(rows, start);
+    // Scrolling back down to the newest output follows it again.
+    if app.chat_render.viewport.take_reached_bottom() {
+        app.chat_render.viewport.resume();
+        app.request_chat_repaint();
+    }
 }
 
 fn mark_chat_terminal_history_out_of_sync(app: &mut App) {
@@ -850,6 +855,9 @@ fn complete_draw(app: &mut App, completion: DrawCompletion) {
         u16::try_from(completion.live_rows_visible).unwrap_or(u16::MAX);
     app.chat_render.composer.last_rendered_rows =
         u16::try_from(completion.composer_rows_visible).unwrap_or(u16::MAX);
+    app.chat_render.composer.reading_button_row = (app.chat_render.viewport.is_reading()
+        && completion.hint_area.height > 0)
+        .then(|| completion.hint_area.bottom().saturating_sub(1));
 
     log_inline_viewport_draw(&InlineViewportDrawMetrics {
         viewport_area: completion.viewport_area,

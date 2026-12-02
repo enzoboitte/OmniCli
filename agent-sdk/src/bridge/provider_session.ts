@@ -1,3 +1,4 @@
+import { ArtifactFilter } from "./artifact_filter.js";
 import { randomUUID } from "node:crypto";
 import type {
   AccountInfo,
@@ -119,6 +120,7 @@ interface LogicalSession {
   /** Per origin, how much of the transcript that runtime has already seen. */
   seen: Map<string, number>;
   assistantText: string;
+  artifacts: ArtifactFilter;
   /** The reply of the running turn, saved once it ends. */
   replyParts: { role: "assistant" | "event"; text: string; update?: SessionUpdate }[];
   turnOrigin?: string;
@@ -244,6 +246,7 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, auto
     transcript: [],
     seen: new Map(),
     assistantText: "",
+    artifacts: new ArtifactFilter(),
     replyParts: [],
     closing: false,
   };
@@ -1009,8 +1012,17 @@ async function compactProviderSession(session: LogicalSession, group: ProviderGr
   if (session.group === group) finishTurn(session, false);
 }
 
+function emitText(session: LogicalSession, text: string): void {
+  if (text) emitSessionUpdate(session.sessionId, { type: "agent_message_chunk", content: { type: "text", text } });
+}
+
+function flushText(session: LogicalSession): void {
+  emitText(session, session.artifacts.flush());
+}
+
 function finishTurn(session: LogicalSession, aborted: boolean): void {
   if (!session.activeMessageUuid) return;
+  flushText(session);
   session.activeMessageUuid = undefined;
   if (session.closing) return;
   const queued = session.queue.length;
@@ -1041,7 +1053,7 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
       startResponse(session);
       const messageId = stringField(data, "messageId");
       if (messageId) session.streamedMessages.add(messageId);
-      emitSessionUpdate(id, { type: "agent_message_chunk", content: { type: "text", text } });
+      emitText(session, session.artifacts.push(text));
       return;
     }
     case "assistant.reasoning_delta":
@@ -1053,11 +1065,12 @@ function handleRuntimeEvent(session: LogicalSession, event: ProviderRuntimeEvent
       const content = stringField(data, "content");
       if (content && !(messageId && session.streamedMessages.has(messageId))) {
         startResponse(session);
-        emitSessionUpdate(id, { type: "agent_message_chunk", content: { type: "text", text: content } });
+        emitText(session, session.artifacts.push(content) + session.artifacts.flush());
       }
       return;
     }
     case "tool.execution_start": {
+      flushText(session);
       const toolCallId = stringField(data, "toolCallId");
       if (!toolCallId) return;
       const toolName = stringField(data, "toolName") ?? "tool";
@@ -1326,6 +1339,7 @@ async function askUser(session: LogicalSession, request: ProviderUserInputReques
     questions: [{ question, header: "Question", multiSelect: false, options }],
   });
   startResponse(session);
+  flushText(session);
   emitSessionUpdate(session.sessionId, { type: "tool_call", tool_call: { ...toolCall, status: "in_progress" } });
   const outcome = await new Promise<QuestionOutcome>((resolve) => {
     session.pendingQuestions.set(toolCallId, { labels, resolve });

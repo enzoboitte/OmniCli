@@ -297,6 +297,12 @@ fn dispatch_mouse_by_view(app: &mut App, mouse: crossterm::event::MouseEvent) {
             match mouse.kind {
                 crossterm::event::MouseEventKind::ScrollUp => app.chat_render.viewport.scroll(-3),
                 crossterm::event::MouseEventKind::ScrollDown => app.chat_render.viewport.scroll(3),
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    if app.chat_render.viewport.is_reading()
+                        && app.chat_render.composer.reading_button_row == Some(mouse.row) =>
+                {
+                    app.chat_render.viewport.resume();
+                }
                 _ => return,
             }
             app.request_chat_repaint();

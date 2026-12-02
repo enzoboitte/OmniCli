@@ -10,6 +10,7 @@ pub(crate) struct ChatViewport {
     reading: bool,
     anchor: Option<RowAnchor>,
     pending_scroll: isize,
+    reached_bottom: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,12 @@ impl ChatViewport {
         self.reading = false;
         self.anchor = None;
         self.pending_scroll = 0;
+        self.reached_bottom = false;
+    }
+
+    /// Whether the last downward scroll reached the newest output.
+    pub(crate) fn take_reached_bottom(&mut self) -> bool {
+        std::mem::take(&mut self.reached_bottom)
     }
 
     pub(crate) fn scroll(&mut self, rows: isize) {
@@ -47,7 +54,9 @@ impl ChatViewport {
             .and_then(|anchor| anchor.row(rows))
             // Retention can remove the anchor: stay with the oldest available history.
             .unwrap_or_else(|| if self.anchor.is_some() { 0 } else { last_start });
-        let start = start.saturating_add_signed(self.pending_scroll).min(last_start);
+        let target = start.saturating_add_signed(self.pending_scroll);
+        self.reached_bottom = self.pending_scroll > 0 && target >= last_start;
+        let start = target.min(last_start);
         self.pending_scroll = 0;
         start
     }
