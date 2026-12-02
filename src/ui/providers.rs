@@ -224,6 +224,8 @@ fn kind_hint(kind: crate::agent::wire::ProviderKind) -> &'static str {
         ProviderKind::OpenAi => "OpenAI API with an API key",
         ProviderKind::Ollama => "Local or remote Ollama server",
         ProviderKind::LlamaCpp => "llama.cpp server",
+        ProviderKind::Gemini => "Google Gemini API with an API key",
+        ProviderKind::Anthropic => "Claude: the signed-in subscription or an API key",
     }
 }
 
@@ -249,13 +251,19 @@ fn form_lines(form: &ProviderForm, selected: usize) -> (Vec<Line<'static>>, usiz
             FormRow::Key => {
                 Some((form.key_label(), "*".repeat(form.key.chars().count()), form.key_hint()))
             }
+            FormRow::Auth => Some((
+                "Sign in with",
+                form.auth_choice_label().to_owned(),
+                "Enter or Left/Right to switch".to_owned(),
+            )),
             _ => None,
         };
         if let Some((label, value, hint)) = field {
             if is_selected {
                 selected_line = lines.len();
             }
-            let editable = !(row == FormRow::Name && form.editing.is_some());
+            let editable =
+                !(row == FormRow::Name && form.editing.is_some()) && row != FormRow::Auth;
             let mut spans = vec![
                 Span::styled(pad(label, 16), Style::default().fg(Color::White)),
                 Span::raw("["),

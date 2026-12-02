@@ -311,7 +311,7 @@ pub(crate) const APP_SLASH_COMMANDS: &[AppSlashCommandSpec] = &[
         name: "/providers",
         usage: "Usage: /providers",
         short_description: "Manage AI providers and accounts",
-        long_description: "Open the full-screen view of the AI providers and accounts (Claude, GitHub Copilot, OpenAI, Ollama, llama.cpp, LibreChat) to add, edit or remove accounts. Keys and tokens are kept in the OS keychain.",
+        long_description: "Open the full-screen view of the AI providers and accounts (Claude account or API key, GitHub Copilot account or token, OpenAI, Gemini, Ollama, llama.cpp, LibreChat) to add, edit or remove accounts. Keys and tokens are kept in the OS keychain.",
         args: NO_ARGS,
     },
     AppSlashCommandSpec {

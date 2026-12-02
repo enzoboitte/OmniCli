@@ -3,7 +3,10 @@ import test from "node:test";
 import type { AvailableModel, BridgeCommand, BridgeEventEnvelope, ProviderConfig } from "../types.js";
 import { emitSessionUpdate, replaceProtocolEventWriter, writeEvent } from "./events.js";
 import {
+  catalogEntries,
   catalogReady,
+  claudeApiKey,
+  configureProviders,
   providerApiKey,
   resolveCopilotAccountToken,
   setProviderBackendForTests,
@@ -262,6 +265,39 @@ test("a provider without its key reports connection_failed", async (t) => {
   await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { provider: { kind: "openai", model: "gpt-x" } } });
   assert.deepEqual(eventNames(events), ["connection_failed"]);
   assert.match(String(events[0]?.message), /^OpenAI: set the OPENAI_API_KEY/);
+});
+
+test("Copilot and Claude sign in with an account or a key; local servers take an optional key", async () => {
+  const seen: Array<{ name: string; token?: string; apiKey?: string }> = [];
+  setProviderBackendForTests({
+    async copilotModels(endpoint) {
+      seen.push({ name: endpoint.name, ...(endpoint.token ? { token: endpoint.token } : {}) });
+      return { login: endpoint.token ? "token-owner" : "me", models: [] };
+    },
+    async byokModels(endpoint) {
+      seen.push({ name: endpoint.name, ...(endpoint.apiKey ? { apiKey: endpoint.apiKey } : {}) });
+      return [model("m", "M")];
+    },
+    openSession: async () => assert.fail("no session"),
+    shutdown: async () => {},
+  });
+  await configureProviders([{ name: "claude-api", kind: "anthropic" }, { name: "gh", kind: "github-copilot", token: "ghp_x" }]);
+  assert.equal(claudeApiKey(), undefined, "a Claude account entry keeps the subscription");
+  assert.equal(catalogEntries().find((entry) => entry.endpoint.name === "claude-api")?.status.state, "connected");
+  assert.deepEqual(seen.find((entry) => entry.name === "gh"), { name: "gh", token: "ghp_x" });
+  assert.equal(catalogEntries().find((entry) => entry.endpoint.name === "gh")?.endpoint.account, "token-owner");
+  assert.ok(catalogEntries().some((entry) => entry.endpoint.name === "copilot"), "a token entry leaves the signed-in account detected");
+
+  seen.length = 0;
+  await configureProviders([
+    { name: "claude-api", kind: "anthropic", api_key: "sk-ant-x" },
+    { name: "local", kind: "llama-cpp", base_url: "http://gpu:8080/v1" },
+    { name: "secured", kind: "ollama", base_url: "http://gpu:11434/v1", api_key: "s" },
+  ]);
+  assert.equal(claudeApiKey(), "sk-ant-x");
+  assert.deepEqual(seen.find((entry) => entry.name === "local"), { name: "local" });
+  assert.deepEqual(seen.find((entry) => entry.name === "secured"), { name: "secured", apiKey: "s" });
+  setProviderBackendForTests();
 });
 
 test("one session switches between Claude and provider models and shares the conversation", async (t) => {

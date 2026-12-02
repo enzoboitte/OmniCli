@@ -19,6 +19,10 @@ pub enum ProviderKind {
     #[serde(rename = "librechat")]
     #[value(name = "librechat")]
     LibreChat,
+    Gemini,
+    /// Claude with an account or an API key; Claude sessions use the key when one is saved.
+    #[value(skip)]
+    Anthropic,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

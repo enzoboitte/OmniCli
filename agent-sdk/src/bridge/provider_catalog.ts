@@ -112,20 +112,30 @@ export const PROVIDER_LABELS: Record<ProviderKind | "claude", string> = {
   ollama: "Ollama",
   "llama-cpp": "llama.cpp",
   librechat: "LibreChat",
+  gemini: "Gemini",
+  anthropic: "Claude API key",
 };
 
 const DEFAULT_BASE_URLS: Partial<Record<ProviderKind, string>> = {
   openai: "https://api.openai.com/v1",
   ollama: "http://localhost:11434/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
 };
 
 const KEY_ENV: Partial<Record<ProviderKind, string>> = {
   openai: "OPENAI_API_KEY",
   librechat: "LIBRECHAT_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
 };
+
+/** Kinds that cannot connect without an API key. */
+const KEYED_KINDS: ReadonlySet<ProviderKind> = new Set(["openai", "librechat", "gemini"]);
 
 /** OpenAI lists embedding, audio and image models that cannot drive a coding session. */
 const NON_CHAT_OPENAI_MODEL = /(embedding|tts|whisper|dall-e|davinci|babbage|moderation|image|audio|realtime|transcribe|search|computer-use)/i;
+/** Gemini also lists embedding, image, video and speech models. */
+const NON_CHAT_GEMINI_MODEL = /(embedding|imagen|veo|tts|aqa|image|audio|live|learnlm)/i;
 
 // --- Catalog --------------------------------------------------------------------------------
 
@@ -170,6 +180,12 @@ export function catalogModel(id: string): CatalogModel | undefined {
 
 export function catalogEntry(name: string): CatalogEntry | undefined {
   return entries.find((entry) => entry.endpoint.name === name);
+}
+
+/** The Claude API key saved in the app; Claude sessions use the subscription without one. */
+export function claudeApiKey(): string | undefined {
+  return entries.find((entry) => entry.endpoint.kind === "anthropic" && entry.endpoint.apiKey)?.endpoint.apiKey
+    ?? configured.find((endpoint) => endpoint.kind === "anthropic" && endpoint.api_key)?.api_key;
 }
 
 /** Wait for the discovery in progress, including one started while waiting. */
@@ -232,6 +248,7 @@ function notify(): void {
 }
 
 const REASONING_MODEL = /^(o\d|gpt-5|gpt-6)/i;
+const GEMINI_THINKING_MODEL = /^gemini-(2\.5|[3-9])/i;
 
 function effortSupport(efforts: string[]): Pick<CatalogModel, "supports_effort" | "supported_effort_levels"> {
   const levels = EFFORT_LEVELS.filter((level) => efforts.includes(level));
@@ -267,15 +284,27 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
       }));
       return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
     }
-    if ((endpoint.kind === "librechat" || endpoint.kind === "openai") && !endpoint.apiKey) {
+    if (KEYED_KINDS.has(endpoint.kind) && !endpoint.apiKey) {
       throw new Error(`no API key: run /provider key ${endpoint.name}`);
+    }
+    if (endpoint.kind === "anthropic") {
+      // Claude's own models serve this entry; new Claude sessions use its key, or the subscription without one.
+      const message = endpoint.apiKey
+        ? "new Claude sessions use this API key"
+        : "Claude account: the subscription signed in with `claude /login`";
+      return { endpoint, status: { ...baseStatus(endpoint, "connected"), message }, models: [] };
     }
     let listed = await backend.byokModels(endpoint);
     if (endpoint.kind === "openai") listed = listed.filter((model) => !NON_CHAT_OPENAI_MODEL.test(model.id));
+    if (endpoint.kind === "gemini") {
+      listed = listed
+        .map((model) => ({ ...model, id: model.id.replace(/^models\//, "") }))
+        .filter((model) => /^gemini/i.test(model.id) && !NON_CHAT_GEMINI_MODEL.test(model.id));
+    }
     const host = endpoint.baseUrl ? safeHost(endpoint.baseUrl) : undefined;
     const catalog = listed.map((model): CatalogModel => ({
       ...model,
-      ...(REASONING_MODEL.test(model.id) || endpoint.kind === "librechat" ? effortSupport(["low", "medium", "high"]) : {}),
+      ...(REASONING_MODEL.test(model.id) || endpoint.kind === "librechat" || GEMINI_THINKING_MODEL.test(model.id) ? effortSupport(["low", "medium", "high"]) : {}),
       id: `${endpoint.name}/${model.id}`,
       sdkId: `${endpoint.name}/${model.id}`,
       provider: endpoint.name,
@@ -318,11 +347,14 @@ async function resolveEndpoints(): Promise<ResolvedEndpoint[]> {
 
   const has = (kind: ProviderKind) => [...resolved.values()].some((entry) => entry.kind === kind);
   // The account the Copilot CLI is signed in with, unless an entry already uses it.
-  if (![...resolved.values()].some((entry) => entry.kind === "github-copilot" && !entry.account)) {
+  if (![...resolved.values()].some((entry) => entry.kind === "github-copilot" && !entry.account && !entry.token)) {
     add({ name: "copilot", kind: "github-copilot", detected: true });
   }
   if (!has("openai") && process.env.OPENAI_API_KEY?.trim()) {
     add({ name: "openai", kind: "openai", baseUrl: DEFAULT_BASE_URLS.openai, apiKey: process.env.OPENAI_API_KEY.trim(), detected: true });
+  }
+  if (!has("gemini") && process.env.GEMINI_API_KEY?.trim()) {
+    add({ name: "gemini", kind: "gemini", baseUrl: DEFAULT_BASE_URLS.gemini, apiKey: process.env.GEMINI_API_KEY.trim(), detected: true });
   }
   if (!has("ollama")) {
     add({ name: "ollama", kind: "ollama", baseUrl: DEFAULT_BASE_URLS.ollama, detected: true });
@@ -333,6 +365,8 @@ async function resolveEndpoints(): Promise<ResolvedEndpoint[]> {
 async function resolveConfigured(endpoint: ProviderEndpoint): Promise<ResolvedEndpoint> {
   const base: ResolvedEndpoint = { name: endpoint.name, kind: endpoint.kind, detected: false };
   if (endpoint.kind === "github-copilot") {
+    // A token alone signs in its own GitHub account.
+    if (endpoint.token) return { ...base, ...(endpoint.account ? { account: endpoint.account } : {}), token: endpoint.token };
     if (!endpoint.account) return base;
     let token = endpoint.token;
     if (!token) {

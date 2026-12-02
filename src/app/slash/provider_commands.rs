@@ -19,6 +19,8 @@ pub(crate) fn kind_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Ollama => "Ollama",
         ProviderKind::LlamaCpp => "llama.cpp",
         ProviderKind::LibreChat => "LibreChat",
+        ProviderKind::Gemini => "Gemini",
+        ProviderKind::Anthropic => "Claude",
     }
 }
 
@@ -29,6 +31,8 @@ pub(crate) fn kind_token(kind: ProviderKind) -> &'static str {
         ProviderKind::Ollama => "ollama",
         ProviderKind::LlamaCpp => "llama-cpp",
         ProviderKind::LibreChat => "librechat",
+        ProviderKind::Gemini => "gemini",
+        ProviderKind::Anthropic => "claude-api",
     }
 }
 

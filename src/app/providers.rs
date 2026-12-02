@@ -13,6 +13,24 @@ const KEYRING_SERVICE: &str = "omnicli";
 /// Service used before the rename; secrets found there are moved to the new service.
 const LEGACY_KEYRING_SERVICE: &str = "claude-rs";
 
+/// How a provider that offers both signs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    /// The account signed in on this computer (GitHub login, Claude subscription).
+    Account,
+    /// A key or token stored in the OS keychain.
+    ApiKey,
+}
+
+/// Whether a provider uses a key or token from the keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretUse {
+    Required,
+    Optional,
+    Unused,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedProvider {
     pub name: String,
@@ -22,17 +40,38 @@ pub struct SavedProvider {
     /// GitHub login of a Copilot account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Account or API key, for GitHub Copilot and Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthMethod>,
+}
+
+/// Kinds that sign in with an account or a key.
+#[must_use]
+pub const fn offers_account(kind: ProviderKind) -> bool {
+    matches!(kind, ProviderKind::GithubCopilot | ProviderKind::Anthropic)
 }
 
 impl SavedProvider {
+    #[must_use]
+    pub fn secret_use(&self) -> SecretUse {
+        match (self.kind, self.auth) {
+            (ProviderKind::OpenAi | ProviderKind::LibreChat | ProviderKind::Gemini, _)
+            | (ProviderKind::GithubCopilot | ProviderKind::Anthropic, Some(AuthMethod::ApiKey)) => {
+                SecretUse::Required
+            }
+            (ProviderKind::Anthropic, _)
+            | (ProviderKind::GithubCopilot, Some(AuthMethod::Account)) => SecretUse::Unused,
+            // Local servers rarely need a key; Copilot entries saved before the choice may hold a token.
+            (ProviderKind::Ollama | ProviderKind::LlamaCpp | ProviderKind::GithubCopilot, _) => {
+                SecretUse::Optional
+            }
+        }
+    }
+
     /// Whether the provider cannot work without a key or token.
     #[must_use]
     pub fn needs_secret(&self) -> bool {
-        match self.kind {
-            ProviderKind::OpenAi | ProviderKind::LibreChat => true,
-            ProviderKind::GithubCopilot => self.account.is_some(),
-            ProviderKind::Ollama | ProviderKind::LlamaCpp => false,
-        }
+        self.secret_use() == SecretUse::Required
     }
 }
 
@@ -146,7 +185,11 @@ pub fn endpoints(store: Option<&Path>) -> Vec<ProviderEndpoint> {
     load(store)
         .into_iter()
         .map(|provider| {
-            let secret = if provider.needs_secret() { secret(&provider.name) } else { None };
+            let secret = if provider.secret_use() == SecretUse::Unused {
+                None
+            } else {
+                secret(&provider.name)
+            };
             let is_copilot = provider.kind == ProviderKind::GithubCopilot;
             ProviderEndpoint {
                 name: provider.name,
@@ -187,12 +230,14 @@ mod tests {
                 kind: ProviderKind::LibreChat,
                 base_url: Some("https://chat.example/api/agents/v1".into()),
                 account: None,
+                auth: None,
             },
             SavedProvider {
                 name: "perso".into(),
                 kind: ProviderKind::GithubCopilot,
                 base_url: None,
                 account: Some("me".into()),
+                auth: None,
             },
         ];
         save_to(&path, &providers).unwrap();

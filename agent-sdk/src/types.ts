@@ -800,7 +800,10 @@ export type ProviderKind =
   | "openai"
   | "ollama"
   | "llama-cpp"
-  | "librechat";
+  | "librechat"
+  | "gemini"
+  /** A Claude API key: Claude sessions run on it instead of the signed-in subscription. */
+  | "anthropic";
 
 export interface ProviderConfig {
   kind: ProviderKind;
@@ -820,7 +823,7 @@ export interface ProviderEndpoint {
   api_key?: string;
   /** GitHub login of a Copilot account (github-copilot only). */
   account?: string;
-  /** GitHub token of that account (github-copilot only). */
+  /** GitHub token (github-copilot only); without `account` it signs in its own account. */
   token?: string;
 }
 

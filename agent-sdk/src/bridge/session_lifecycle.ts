@@ -97,6 +97,7 @@ import {
 import { shouldEmitStartupAuthRequiredForAccount } from "./account_metadata.js";
 import type { McpAuthMonitorHandle } from "./mcp_monitor.js";
 import { closeSideQuestions } from "./side_questions.js";
+import { claudeApiKey } from "./provider_catalog.js";
 
 export { mapAvailableModels, resolveCurrentModel } from "./model_metadata.js";
 export { shouldEmitStartupAuthRequiredForAccount } from "./account_metadata.js";
@@ -1136,7 +1137,12 @@ export function buildQueryOptions(params: QueryOptionsBuilderParams) {
       signal: AbortSignal;
     }) => {
       const command = resolveClaudeCodeSpawnCommand(options.command);
-      const env = { ...options.env, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" };
+      const apiKey = claudeApiKey();
+      const env = {
+        ...options.env,
+        ...(apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}),
+        CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1",
+      };
       const spawnOptions = { ...options, command, env };
       logSdkProcessSpawnStarted(spawnOptions, params.enableSpawnDebug);
       const child = spawnChild(command, options.args, {

@@ -247,6 +247,7 @@ const PROVIDER_KINDS: ReadonlySet<string> = new Set<ProviderKind>([
   "ollama",
   "llama-cpp",
   "librechat",
+  "gemini",
 ]);
 
 function optionalProviderConfig(

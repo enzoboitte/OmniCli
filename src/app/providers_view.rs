@@ -6,14 +6,16 @@
 
 use crate::agent::wire::ProviderKind;
 use crate::app::App;
-use crate::app::providers::{self, SavedProvider};
+use crate::app::providers::{self, AuthMethod, SavedProvider, SecretUse};
 use crate::app::slash::provider_commands::{kind_label, kind_token, load_saved, store};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-pub(crate) const KINDS: [ProviderKind; 5] = [
+pub(crate) const KINDS: [ProviderKind; 7] = [
+    ProviderKind::Anthropic,
     ProviderKind::GithubCopilot,
     ProviderKind::LibreChat,
     ProviderKind::OpenAi,
+    ProviderKind::Gemini,
     ProviderKind::Ollama,
     ProviderKind::LlamaCpp,
 ];
@@ -48,6 +50,7 @@ pub(crate) const LIST_ACTIONS: [(ListAction, &str); 3] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FormRow {
     Name,
+    Auth,
     Target,
     Key,
     Save,
@@ -63,12 +66,34 @@ pub(crate) struct ProviderForm {
     pub name: String,
     pub target: String,
     pub key: String,
+    /// Account or API key, for kinds that offer both.
+    pub auth: AuthMethod,
 }
 
 impl ProviderForm {
+    fn saved(&self) -> SavedProvider {
+        SavedProvider {
+            name: self.name.clone(),
+            kind: self.kind,
+            base_url: None,
+            account: None,
+            auth: providers::offers_account(self.kind).then_some(self.auth),
+        }
+    }
+
     pub(crate) fn rows(&self) -> Vec<FormRow> {
-        let mut rows = vec![FormRow::Name, FormRow::Target];
-        if has_key(self.kind) {
+        let mut rows = vec![FormRow::Name];
+        if providers::offers_account(self.kind) {
+            rows.push(FormRow::Auth);
+        }
+        let account = providers::offers_account(self.kind) && self.auth == AuthMethod::Account;
+        // Claude has no target; a Copilot account has a login, a Copilot token has none.
+        if self.kind != ProviderKind::Anthropic
+            && (self.kind != ProviderKind::GithubCopilot || account)
+        {
+            rows.push(FormRow::Target);
+        }
+        if self.saved().secret_use() != SecretUse::Unused {
             rows.push(FormRow::Key);
         }
         rows.push(FormRow::Save);
@@ -87,6 +112,22 @@ impl ProviderForm {
         }
     }
 
+    pub(crate) fn auth_choice_label(&self) -> &'static str {
+        match (self.kind, self.auth) {
+            (ProviderKind::GithubCopilot, AuthMethod::Account) => "GitHub account",
+            (ProviderKind::GithubCopilot, AuthMethod::ApiKey) => "GitHub token",
+            (_, AuthMethod::Account) => "Claude account (subscription)",
+            (_, AuthMethod::ApiKey) => "Anthropic API key",
+        }
+    }
+
+    fn toggle_auth(&mut self) {
+        self.auth = match self.auth {
+            AuthMethod::Account => AuthMethod::ApiKey,
+            AuthMethod::ApiKey => AuthMethod::Account,
+        };
+    }
+
     pub(crate) fn target_hint(&self) -> &'static str {
         match self.kind {
             ProviderKind::GithubCopilot => {
@@ -96,6 +137,8 @@ impl ProviderForm {
             ProviderKind::OpenAi => "Empty: the OpenAI API",
             ProviderKind::Ollama => "Empty: local Ollama (http://localhost:11434)",
             ProviderKind::LlamaCpp => "Empty: local llama.cpp server",
+            ProviderKind::Gemini => "Empty: the Gemini API (OpenAI compatible)",
+            ProviderKind::Anthropic => "",
         }
     }
 
@@ -105,10 +148,14 @@ impl ProviderForm {
 
     pub(crate) fn key_hint(&self) -> String {
         let stored = self.editing.as_deref().is_some_and(providers::has_secret);
-        match (self.kind, stored) {
-            (_, true) => "Stored in the keychain. Empty: keep it".to_owned(),
-            (ProviderKind::GithubCopilot, false) => {
-                "Needed only with a GitHub login (gho_, ghp_ or github_pat_)".to_owned()
+        match (self.kind, stored, self.saved().secret_use()) {
+            (_, true, _) => "Stored in the keychain. Empty: keep it".to_owned(),
+            (ProviderKind::GithubCopilot, false, _) => {
+                "Required: gho_, ghp_ or github_pat_ with Copilot access".to_owned()
+            }
+            (ProviderKind::Anthropic, false, _) => "Required: sk-ant-...".to_owned(),
+            (_, false, SecretUse::Optional) => {
+                "Optional: only if the server requires one".to_owned()
             }
             _ => "Required".to_owned(),
         }
@@ -137,10 +184,6 @@ pub(crate) struct ProvidersView {
     pub screen: Screen,
     pub selected: usize,
     pub message: Option<(String, bool)>,
-}
-
-const fn has_key(kind: ProviderKind) -> bool {
-    !matches!(kind, ProviderKind::Ollama | ProviderKind::LlamaCpp)
 }
 
 pub(crate) fn open(app: &mut App) {
@@ -244,6 +287,11 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
         (KeyCode::Down | KeyCode::Tab, _) => {
             view.selected = (view.selected + 1) % total.max(1);
         }
+        (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), _) if on_auth_row(&view) => {
+            if let Screen::Form(form) = &mut view.screen {
+                form.toggle_auth();
+            }
+        }
         (KeyCode::Enter, _) => {
             if !activate(app, &mut view) {
                 return;
@@ -314,6 +362,7 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
                     name: suggested_name(app, *kind),
                     target: String::new(),
                     key: String::new(),
+                    auth: AuthMethod::Account,
                 };
                 set_screen(view, Screen::Form(form));
             }
@@ -322,6 +371,11 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
         Screen::Form(form) => match form.rows().get(view.selected).copied() {
             Some(FormRow::Name | FormRow::Target | FormRow::Key) => {
                 view.selected += 1;
+            }
+            Some(FormRow::Auth) => {
+                if let Screen::Form(form) = &mut view.screen {
+                    form.toggle_auth();
+                }
             }
             Some(FormRow::Save) => match save(app, &form) {
                 Ok(message) => {
@@ -350,13 +404,28 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
     true
 }
 
+fn on_auth_row(view: &ProvidersView) -> bool {
+    matches!(&view.screen, Screen::Form(form) if form.rows().get(view.selected) == Some(&FormRow::Auth))
+}
+
 fn edit_form(provider: SavedProvider) -> ProviderForm {
+    let auth = provider.auth.unwrap_or(
+        if provider.kind == ProviderKind::GithubCopilot
+            && provider.account.is_none()
+            && providers::has_secret(&provider.name)
+        {
+            AuthMethod::ApiKey
+        } else {
+            AuthMethod::Account
+        },
+    );
     ProviderForm {
         kind: provider.kind,
         target: provider.account.or(provider.base_url).unwrap_or_default(),
         editing: Some(provider.name.clone()),
         name: provider.name,
         key: String::new(),
+        auth,
     }
 }
 
@@ -381,7 +450,8 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
     if form.editing.is_none() && saved.iter().any(|p| p.name == name) {
         return Err(format!("`{name}` already exists. Choose another name."));
     }
-    let target = form.target.trim();
+    let rows = form.rows();
+    let target = if rows.contains(&FormRow::Target) { form.target.trim() } else { "" };
     let target = if target.is_empty() {
         (form.kind == ProviderKind::LibreChat).then(|| DEFAULT_LIBRECHAT_URL.to_owned())
     } else {
@@ -397,10 +467,18 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
         }
         (target, None)
     };
-    let provider = SavedProvider { name: name.clone(), kind: form.kind, base_url, account };
-    let key = form.key.trim();
+    let provider = SavedProvider { name: name.clone(), base_url, account, ..form.saved() };
+    let key = if rows.contains(&FormRow::Key) { form.key.trim() } else { "" };
     if provider.needs_secret() && key.is_empty() && !providers::has_secret(&name) {
         return Err(format!("The {} is required.", form.key_label()));
+    }
+    if form.kind == ProviderKind::Anthropic
+        && saved.iter().any(|p| p.kind == ProviderKind::Anthropic && p.name != name)
+    {
+        return Err(
+            "A Claude entry already exists: edit it to switch between account and API key."
+                .to_owned(),
+        );
     }
     match saved.iter().position(|p| p.name == name) {
         Some(index) => saved[index] = provider.clone(),
@@ -410,7 +488,7 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
         .map_err(|error| format!("Cannot save the provider: {error}."))?;
     if !key.is_empty() {
         providers::set_secret(&name, key).map_err(|error| format!("Key not saved: {error}."))?;
-    } else if !provider.needs_secret() {
+    } else if provider.secret_use() == SecretUse::Unused {
         providers::delete_secret(&name);
     }
     let verb = if form.editing.is_some() { "Updated" } else { "Added" };
@@ -468,14 +546,15 @@ mod tests {
 
         // List: Add, Reconnect, Close.
         press(&mut app, KeyCode::Enter);
-        // Kinds: Ollama is the fourth.
-        for _ in 0..3 {
+        // Kinds: Ollama is the sixth.
+        for _ in 0..5 {
             press(&mut app, KeyCode::Down);
         }
         press(&mut app, KeyCode::Enter);
-        // Form: Name (suggested), Base URL, Save, Cancel.
+        // Form: Name (suggested), Base URL, optional API key, Save, Cancel.
         press(&mut app, KeyCode::Down);
         type_text(&mut app, "http://gpu:11434/v1");
+        press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
         let saved = load_saved(&app);
@@ -499,12 +578,13 @@ mod tests {
         type_text(&mut app, "v2");
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
         assert_eq!(load_saved(&app)[0].base_url.as_deref(), Some("http://gpu:11434v2"));
 
-        // Remove with confirmation: Name, URL, Save, Remove.
+        // Remove with confirmation: Name, URL, Key, Save, Remove.
         app.providers_view.as_mut().unwrap().selected = 0;
         press(&mut app, KeyCode::Enter);
-        app.providers_view.as_mut().unwrap().selected = 3;
+        app.providers_view.as_mut().unwrap().selected = 4;
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
         assert!(load_saved(&app).is_empty());
@@ -525,8 +605,62 @@ mod tests {
             name: "openai-test-required".into(),
             target: String::new(),
             key: String::new(),
+            auth: AuthMethod::Account,
         };
         assert!(save(&mut app, &form).unwrap_err().contains("API key"));
         assert!(load_saved(&app).is_empty());
+    }
+
+    fn form(kind: ProviderKind, auth: AuthMethod) -> ProviderForm {
+        ProviderForm {
+            kind,
+            editing: None,
+            name: "n".into(),
+            target: String::new(),
+            key: String::new(),
+            auth,
+        }
+    }
+
+    #[test]
+    fn copilot_and_claude_sign_in_with_an_account_or_a_key_and_local_servers_take_an_optional_key()
+    {
+        use FormRow::{Auth, Cancel, Key, Name, Save, Target};
+        assert_eq!(
+            form(ProviderKind::GithubCopilot, AuthMethod::Account).rows(),
+            [Name, Auth, Target, Save, Cancel]
+        );
+        assert_eq!(
+            form(ProviderKind::GithubCopilot, AuthMethod::ApiKey).rows(),
+            [Name, Auth, Key, Save, Cancel]
+        );
+        assert_eq!(
+            form(ProviderKind::Anthropic, AuthMethod::Account).rows(),
+            [Name, Auth, Save, Cancel]
+        );
+        assert_eq!(
+            form(ProviderKind::Anthropic, AuthMethod::ApiKey).rows(),
+            [Name, Auth, Key, Save, Cancel]
+        );
+        assert_eq!(
+            form(ProviderKind::LlamaCpp, AuthMethod::Account).rows(),
+            [Name, Target, Key, Save, Cancel]
+        );
+
+        let home = tempfile::tempdir().expect("config dir");
+        let (mut app, _rx) = app_with_connection();
+        app.global_settings_path = Some(home.path().join("settings.json"));
+        let mut claude = form(ProviderKind::Anthropic, AuthMethod::ApiKey);
+        claude.name = "claude-api-test-required".into();
+        assert!(save(&mut app, &claude).unwrap_err().contains("API key"));
+        claude.auth = AuthMethod::Account;
+        save(&mut app, &claude).expect("a Claude account needs no key");
+        let mut local = form(ProviderKind::Ollama, AuthMethod::Account);
+        local.name = "ollama-test-no-key".into();
+        save(&mut app, &local).expect("a local server needs no key");
+        let saved = load_saved(&app);
+        assert_eq!(saved[0].auth, Some(AuthMethod::Account));
+        assert_eq!(saved[1].auth, None);
+        assert_eq!(saved[1].secret_use(), SecretUse::Optional);
     }
 }

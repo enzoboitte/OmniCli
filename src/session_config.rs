@@ -153,7 +153,14 @@ impl SessionConfigArgs {
             return Err(format!("--provider {kind:?} requires --provider-base-url"));
         }
 
-        let supports_api_key = matches!(kind, ProviderKind::OpenAi | ProviderKind::LibreChat);
+        if kind == ProviderKind::Anthropic {
+            return Err(
+                "--provider anthropic is not supported: add a Claude API key with /providers"
+                    .to_owned(),
+            );
+        }
+        let supports_api_key =
+            matches!(kind, ProviderKind::OpenAi | ProviderKind::LibreChat | ProviderKind::Gemini);
         if !supports_api_key && self.provider_api_key_env.is_some() {
             return Err(format!("--provider-api-key-env is not supported with {kind:?}"));
         }
@@ -163,6 +170,7 @@ impl SessionConfigArgs {
         let api_key_env = self.provider_api_key_env.as_deref().or(match kind {
             ProviderKind::OpenAi => Some("OPENAI_API_KEY"),
             ProviderKind::LibreChat => Some("LIBRECHAT_API_KEY"),
+            ProviderKind::Gemini => Some("GEMINI_API_KEY"),
             _ => None,
         });
         if let Some(name) = api_key_env
