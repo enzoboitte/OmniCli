@@ -118,15 +118,23 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            package_dir: linux-x64-gnu
             exe: omnicli
           - os: macos-latest
             target: aarch64-apple-darwin
+            package_dir: darwin-arm64
             exe: omnicli
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            package_dir: win32-x64-msvc
             exe: omnicli.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           targets: ${{ matrix.target }}
@@ -135,11 +143,30 @@ jobs:
           key: build-${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} --bin omnicli
-      - name: Upload binary
+      # The binary alone cannot run: it needs the bundled bridge and Bun runtime
+      # beside it, so the artifact is the same install archive releases ship.
+      - name: Stage binary and Bun runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "dist-platform/${{ matrix.package_dir }}/bin"
+          cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist-platform/${{ matrix.package_dir }}/bin/"
+          node scripts/runtime/stage-bun-runtime.mjs --download --platform "${{ matrix.package_dir }}"
+      - name: Install dependencies
+        run: npm ci
+      - name: Build agent-sdk bridge
+        run: npm --prefix agent-sdk run build
+      - name: Generate install archive
+        run: node scripts/install/generate-install-archives.mjs --platform ${{ matrix.package_dir }}
+      - name: Smoke test install archive
+        run: node scripts/install/smoke-install-archive.mjs --platform ${{ matrix.package_dir }} --real-binary --no-system-runtime
+      - name: Upload install archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: omnicli-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          path: |
+            dist-install/*.tar.gz
+            dist-install/*.zip
           if-no-files-found: error
           retention-days: 7
 

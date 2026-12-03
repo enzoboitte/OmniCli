@@ -152,7 +152,7 @@ fn queued_requests_preserve_active_drafts_and_settled_ids_never_reopen() {
 #[tokio::test(flavor = "current_thread")]
 async fn session_replacement_discards_old_forms_and_filters_late_events() {
     tokio::task::LocalSet::new()
-        .run_until(async {
+        .run_until(Box::pin(async {
             let scratch = tempfile::tempdir().unwrap();
             let mut app = app();
             deliver(&mut app, request("same-id"));
@@ -246,13 +246,13 @@ async fn session_replacement_discards_old_forms_and_filters_late_events() {
             )
             .await;
             drop(app); // Stops the scratch-directory index/watch resources before cleanup.
-        })
+        }))
         .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn validation_connection_retry_and_admission_preserve_the_exact_response() {
-    tokio::task::LocalSet::new().run_until(async {
+    tokio::task::LocalSet::new().run_until(Box::pin(async {
         let mut app = app();
         deliver(&mut app, two_texts("typed-request"));
         press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
@@ -292,7 +292,7 @@ async fn validation_connection_retry_and_admission_preserve_the_exact_response()
         assert!(app.config.overlay.is_none());
         settled(&mut app, "typed-request");
         assert!(commands.try_recv().is_err());
-    }).await;
+    })).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -430,7 +430,7 @@ async fn closed_transport_retains_private_drafts_and_reconnected_cancel_sends_no
 #[tokio::test(flavor = "current_thread")]
 async fn both_shift_tab_encodings_edit_only_the_previous_field() {
     tokio::task::LocalSet::new()
-        .run_until(async {
+        .run_until(Box::pin(async {
             for code in [KeyCode::Tab, KeyCode::BackTab] {
                 let mut app = app();
                 let mut commands = connect(&mut app);
@@ -453,7 +453,7 @@ async fn both_shift_tab_encodings_edit_only_the_previous_field() {
                 )
                 .await;
             }
-        })
+        }))
         .await;
 }
 
@@ -509,7 +509,7 @@ async fn optional_answers_omit_restore_and_reinclude_without_losing_the_draft() 
 #[tokio::test(flavor = "current_thread")]
 async fn url_actions_target_the_host_request_and_never_include_form_content() {
     tokio::task::LocalSet::new()
-        .run_until(async {
+        .run_until(Box::pin(async {
             let calls = Rc::new(RefCell::new(Vec::new()));
             let journal = calls.clone();
             let _browser = super::super::super::auth::browser_test_support::install(move |url| {
@@ -544,7 +544,7 @@ async fn url_actions_target_the_host_request_and_never_include_form_content() {
                     "https://forms.example/manual"
                 ]
             );
-        })
+        }))
         .await;
 }
 

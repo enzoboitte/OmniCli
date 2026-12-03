@@ -65,7 +65,7 @@ assertAgentSdkBridgeBuilt();
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(manifestsDir, { recursive: true });
 
-for (const platformPackage of PLATFORM_PACKAGES) {
+for (const platformPackage of selectedPlatformPackages()) {
   generateInstallArchive(platformPackage);
 }
 
@@ -74,6 +74,17 @@ if (keptTempRoots.length > 0) {
 }
 
 console.log(`Generated install archives in ${path.relative(repoRoot, outDir)}`);
+
+function selectedPlatformPackages() {
+  if (options.platforms.length === 0) {
+    return PLATFORM_PACKAGES;
+  }
+  const unknown = options.platforms.filter((dir) => !PLATFORM_PACKAGES.some((entry) => entry.dir === dir));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown platform package: ${unknown.join(", ")}`);
+  }
+  return PLATFORM_PACKAGES.filter((entry) => options.platforms.includes(entry.dir));
+}
 
 function assertArchiveToolsAvailable() {
   requireCommand("tar", "creating Unix install archives");
@@ -390,7 +401,8 @@ function parseArgs(args) {
     binaryRoot: undefined,
     outDir: undefined,
     mockBinaries: false,
-    keepTemp: false
+    keepTemp: false,
+    platforms: []
   };
 
   for (let index = 0; index < args.length; index += 1) {
@@ -415,6 +427,9 @@ function parseArgs(args) {
       case "--keep-temp":
         parsed.keepTemp = true;
         break;
+      case "--platform":
+        parsed.platforms.push(readArgValue(args, ++index, arg));
+        break;
       default:
         throw new Error(`Unknown argument: ${arg}`);
     }
@@ -433,6 +448,7 @@ Options:
   --out-dir <dir>           Output directory. Defaults to dist-install.
   --mock-binaries           Generate placeholder native and runtime binaries for layout tests.
   --keep-temp               Keep temporary staging roots for debugging.
+  --platform <package-dir>  Generate only this platform archive. Repeatable; defaults to all.
   -h, --help                Show this help.
 `);
 }
