@@ -416,11 +416,11 @@ fn rewind_menu_fetches_once_for_the_active_session_then_completes_the_matching_t
     assert_eq!(app.input.text(), "/rewind current-target ");
     assert_eq!(
         values(&app.slash.visible().expect("restore-mode menu").candidates),
-        BTreeSet::from(["both", "code", "conversation"])
+        BTreeSet::from(["both", "conversation"])
     );
-    choose(&mut app, "code");
+    choose(&mut app, "conversation");
     confirm_selection(&mut app);
-    assert_eq!(app.input.text(), "/rewind current-target code ");
+    assert_eq!(app.input.text(), "/rewind current-target conversation ");
     assert!(!app.slash.is_visible());
     assert_eq!(app.focus_owner(), crate::app::FocusOwner::Input);
     assert!(rx.try_recv().is_err(), "completion neither refetches nor dispatches a rewind");

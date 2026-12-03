@@ -12,6 +12,8 @@ import { asRecordOrNull } from "./shared.js";
 export interface StoredTurn {
   /** `event` records a tool call or its result, replayed as the saved update. */
   role: "user" | "assistant" | "event";
+  /** User prompts: the message id `/rewind` targets and its file checkpoint is saved under. */
+  id?: string;
   text: string;
   update?: SessionUpdate;
   model: string;
@@ -22,9 +24,14 @@ export interface StoredTurn {
 
 const SESSION_ID = /^[0-9a-f-]{36}$/i;
 
-function historyDir(): string {
+/** Where OmniCli keeps what the Claude session files cannot hold. */
+export function omnicliStateDir(): string {
   const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  return path.join(claudeDir, "omnicli", "transcripts");
+  return path.join(claudeDir, "omnicli");
+}
+
+function historyDir(): string {
+  return path.join(omnicliStateDir(), "transcripts");
 }
 
 function historyFile(sessionId: string): string | undefined {
@@ -66,6 +73,7 @@ export function readStoredTurns(sessionId: string): StoredTurn[] {
         if (record.role === "event" && typeof update?.type !== "string") continue;
         turns.push({
           role: record.role,
+          ...(record.role === "user" && typeof record.id === "string" ? { id: record.id } : {}),
           text: record.text,
           ...(record.role === "event" ? { update: update as unknown as SessionUpdate } : {}),
           model: typeof record.model === "string" ? record.model : "",
@@ -78,6 +86,19 @@ export function readStoredTurns(sessionId: string): StoredTurn[] {
     }
   }
   return turns;
+}
+
+/** `/rewind`: keep only the turns before the message rewound to. */
+export function rewriteStoredTurns(sessionId: string, turns: StoredTurn[]): void {
+  const file = historyFile(sessionId);
+  if (!file) return;
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, turns.map((turn) => `${JSON.stringify(turn)}\n`).join(""), "utf8");
+}
+
+/** The id `/rewind` uses for a saved prompt; prompts saved before ids existed use their position. */
+export function storedTurnId(turn: StoredTurn, index: number): string {
+  return turn.id ?? `stored-${index}`;
 }
 
 export function hasStoredTurns(sessionId: string): boolean {

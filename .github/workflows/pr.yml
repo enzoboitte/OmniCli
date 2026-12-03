@@ -109,6 +109,40 @@ jobs:
       - name: Run tests
         run: cargo test --all-features
 
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: omnicli
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            exe: omnicli
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: omnicli.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: build-${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin omnicli
+      - name: Upload binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: omnicli-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          if-no-files-found: error
+          retention-days: 7
+
   lockfile:
     name: Lockfile
     runs-on: ubuntu-latest
@@ -364,6 +398,7 @@ jobs:
       - rustfmt
       - clippy
       - test-ubuntu
+      - build
       - terminal-tests
       - lockfile
       - cargo-deny-policy
@@ -381,6 +416,7 @@ jobs:
           RUSTFMT: ${{ needs.rustfmt.result }}
           CLIPPY: ${{ needs.clippy.result }}
           TEST_UBUNTU: ${{ needs.test-ubuntu.result }}
+          BUILD: ${{ needs.build.result }}
           TERMINAL_TESTS: ${{ needs.terminal-tests.result }}
           LOCKFILE: ${{ needs.lockfile.result }}
           CARGO_DENY_POLICY: ${{ needs.cargo-deny-policy.result }}
@@ -415,6 +451,7 @@ jobs:
           require_success "rustfmt" "$RUSTFMT"
           require_success "clippy" "$CLIPPY"
           require_success "test-ubuntu" "$TEST_UBUNTU"
+          require_success "build" "$BUILD"
           require_success "terminal-tests" "$TERMINAL_TESTS"
           require_success "lockfile" "$LOCKFILE"
           require_success "cargo-deny-policy" "$CARGO_DENY_POLICY"

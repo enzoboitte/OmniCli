@@ -147,11 +147,34 @@ fn format_field(app: &App, id: FooterFieldId) -> FooterItem {
             .git_branch()
             .filter(|branch| !branch.is_empty())
             .map(|branch| (format!("Branch: {branch}"), gray)),
-        FooterFieldId::ContextRemaining => app
-            .session_runtime
-            .session_usage
-            .context_usage_percent
-            .map(|used| (format!("Context: {}%", 100_u8.saturating_sub(used)), gray)),
+        FooterFieldId::ContextRemaining => {
+            let usage = &app.session_runtime.session_usage;
+            let window = usage.context_window_tokens.map(window_label);
+            let text = match (usage.context_usage_percent, window) {
+                (Some(used), Some(window)) => {
+                    format!("Context: {}% of {window}", 100_u8.saturating_sub(used))
+                }
+                (Some(used), None) => format!("Context: {}%", 100_u8.saturating_sub(used)),
+                // Before the first measurement, the window the session is sized to.
+                (None, Some(window)) => format!("Context: {window}"),
+                (None, None) => return None,
+            };
+            Some((text, gray))
+        }
+    }
+}
+
+/// A context window as people name it: `1M`, `130k`, `32.8k`.
+fn window_label(tokens: u64) -> String {
+    let (unit, suffix) = if tokens >= 1_000_000 { (1_000_000, "M") } else { (1_000, "k") };
+    if tokens < unit {
+        return tokens.to_string();
+    }
+    let tenths = (tokens * 10 + unit / 2) / unit;
+    if tenths % 10 == 0 || tenths >= 1_000 {
+        format!("{}{suffix}", (tenths + 5) / 10)
+    } else {
+        format!("{}.{}{suffix}", tenths / 10, tenths % 10)
     }
 }
 
@@ -405,6 +428,32 @@ mod tests {
     }
 
     #[test]
+    fn context_names_the_window_it_is_measured_against() {
+        let mut app = App::test_default();
+        let usage = &mut app.session_runtime.session_usage;
+        usage.context_usage_percent = Some(25);
+        for (window, label) in [
+            (130_000, "Context: 75% of 130k"),
+            (1_000_000, "Context: 75% of 1M"),
+            (32_768, "Context: 75% of 32.8k"),
+            (131_072, "Context: 75% of 131k"),
+        ] {
+            app.session_runtime.session_usage.context_window_tokens = Some(window);
+            let text = line_text(&serialize_footer_rows(&app, 160).rows[0]);
+            assert!(text.contains(label), "{window}: {text}");
+        }
+    }
+
+    #[test]
+    fn context_shows_the_window_before_its_first_measurement() {
+        let mut app = App::test_default();
+        app.session_runtime.session_usage.context_window_tokens = Some(130_000);
+        let text = line_text(&serialize_footer_rows(&app, 160).rows[0]);
+        assert!(text.contains("Context: 130k"), "{text}");
+        assert!(!text.contains('%'), "no usage was measured yet: {text}");
+    }
+
+    #[test]
     fn directory_and_branch_render_without_each_other() {
         let mut app = app_with_mode();
         app.cwd = "~/work/claude_rust".into();
@@ -453,6 +502,8 @@ mod tests {
             ],
             active_task_ids: vec!["b".to_owned()],
             max_parallel: 3,
+            plan_round: 1,
+            live: Vec::new(),
             activity: Vec::new(),
             summary: None,
             error: None,

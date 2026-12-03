@@ -260,7 +260,7 @@ pub(super) fn bool_text_label(value: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn format_duration_seconds(seconds: i64) -> String {
+pub(crate) fn format_duration_seconds(seconds: i64) -> String {
     let seconds = u64::try_from(seconds.max(0)).unwrap_or_default();
     let hours = seconds / 3600;
     let minutes = (seconds % 3600) / 60;

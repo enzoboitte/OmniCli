@@ -939,12 +939,18 @@ fn handle_rewind_submit(app: &mut App, args: &[&str]) -> bool {
         return true;
     };
     let target_uuid = target.uuid.clone();
+    start_rewind(app, target_uuid, restore_mode);
+    true
+}
+
+/// Ask the session to go back to the prompt `target_uuid`, restoring what `restore_mode` names.
+pub(crate) fn start_rewind(app: &mut App, target_uuid: String, restore_mode: RewindRestoreMode) {
     let Some((conn, session_id)) = require_active_session(
         app,
         "Cannot rewind: not connected yet.",
         "Cannot rewind: no active session.",
     ) else {
-        return true;
+        return;
     };
 
     let pending_label = match restore_mode {
@@ -960,7 +966,6 @@ fn handle_rewind_submit(app: &mut App, args: &[&str]) -> bool {
             &format!("Failed to run /rewind: {e}"),
         );
     }
-    true
 }
 
 fn handle_unknown_submit(app: &mut App, command_name: &str) -> bool {

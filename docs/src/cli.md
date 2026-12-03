@@ -100,7 +100,7 @@ Without `--provider`, a Claude session also reaches every connected AI provider.
 
 | Command | Effect |
 | --- | --- |
-| `/providers` + Enter | Show providers and accounts with their state and model count, and open a menu: **Add an account** (pick the type, then type the name, URL or GitHub login, and the hidden key), select an account to change its key, URL or login or to remove it, or reconnect every provider. Keys and tokens go to the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service). |
+| `/providers` + Enter | Show providers and accounts with their state and model count, and open a menu: **Add an account** (pick the type, then type the name, URL or GitHub login, and the hidden key), select an account to change its key, URL or login or to remove it, or reconnect every provider. Keys and tokens are saved in `provider-secrets.json` next to `providers.json`, readable only by your user (mode `0600`); the OS keychain is never used, so no system password prompt appears. |
 | `/model` + Enter | Open the interactive picker listing the models of every provider (Claude, Copilot accounts, OpenAI, Ollama, llama.cpp, LibreChat); pick one with the arrows and Enter. The conversation continues with the new model, and the choice is restored at the next start. |
 
 Typing `/` at any step of the `/providers` menu cancels it. The mouse wheel scrolls the conversation inside the app; the prompt stays in place.
@@ -122,7 +122,7 @@ omnicli --provider github-copilot
 
 `--provider-model` is the model name accepted by the selected provider. For LibreChat's Agents API, it must be an accessible **agent ID**, not a model name such as `gpt-4o`; list available IDs with `GET <BASE_URL>/models`; an inaccessible ID fails at startup with the list of accessible agents. The base URL is the Agents API root (ending in `/api/agents/v1`), and the bridge calls its OpenAI-compatible Responses route, which keeps tool calls working. OpenAI also uses the Responses API; Ollama and llama.cpp use Chat Completions. LibreChat authenticates with `Authorization: Bearer ...`; put the key in the environment variable named by `--provider-api-key-env`, never on the command line. OpenAI defaults to `OPENAI_API_KEY`; LibreChat defaults to `LIBRECHAT_API_KEY`.
 
-The local providers do not use API keys. `--provider-base-url` is required for llama.cpp and LibreChat; Ollama uses its local OpenAI-compatible endpoint by default. `--copilot-account <LOGIN>` selects one of several GitHub accounts: the token comes from `OMNICLI_GITHUB_TOKEN_<LOGIN>` (login upper-cased, `-` replaced by `_`), otherwise from `gh auth token --user <LOGIN>`. Without it, Copilot uses the existing Copilot CLI login (`copilot login`). Non-Claude providers run through the GitHub Copilot SDK runtime: tools, file edits and shell commands ask for permission like Claude sessions, unless `--permission-mode bypassPermissions` is set. Their turns are saved under `~/.claude/omnicli/transcripts/` (or `$CLAUDE_CONFIG_DIR`), so resuming a session shows them again among the Claude turns and gives them back to the models as context; settings management and rewind stay Claude-only. These flags apply to sessions started by this process, including `/new`. `--model` cannot be combined with `--provider`; use `--provider-model` instead.
+The local providers do not use API keys. `--provider-base-url` is required for llama.cpp and LibreChat; Ollama uses its local OpenAI-compatible endpoint by default. `--copilot-account <LOGIN>` selects one of several GitHub accounts: the token comes from `OMNICLI_GITHUB_TOKEN_<LOGIN>` (login upper-cased, `-` replaced by `_`), otherwise from `gh auth token --user <LOGIN>`. Without it, Copilot uses the existing Copilot CLI login (`copilot login`). Non-Claude providers run through the GitHub Copilot SDK runtime: tools, file edits and shell commands ask for permission like Claude sessions, unless `--permission-mode bypassPermissions` is set. Their turns are saved under `~/.claude/omnicli/transcripts/` (or `$CLAUDE_CONFIG_DIR`), so resuming a session shows them again among the Claude turns and gives them back to the models as context; settings management stays Claude-only. `/rewind` also works for these sessions: before each prompt the bridge snapshots the working tree into a private git store under `~/.claude/omnicli/checkpoints/`, so restoring files puts edited, deleted and created files back (ignored files and nested repositories are left alone; prompts sent before this feature have no file checkpoint). These flags apply to sessions started by this process, including `/new`. `--model` cannot be combined with `--provider`; use `--provider-model` instead.
 
 `--mode agent` selects the orchestrator execution mode for non-Claude providers (see [`/mode`](commands.md#execution-modes)). It applies to every session this process starts and overrides the saved default without writing it. Claude sessions always run in `classic` mode.
 
@@ -134,9 +134,25 @@ Provider models (Copilot, OpenAI, Ollama, llama.cpp, LibreChat) share these feat
 - Custom commands and skills from `.claude/commands` and `.claude/skills` (project, parent directories and `~/.claude`) run with their arguments (`$ARGUMENTS`, `$1`...). Skills are also offered to the model, and `CLAUDE.md`/`AGENTS.md` instructions are loaded.
 - `/init`, `/review`, `/security-review` and `/pr-comments` send equivalent prompts to the provider model; `/compact` compacts the provider conversation.
 - `/btw` answers a side question with the current provider model, without tools.
+- `/agent-resume` continues the interrupted agent-mode run saved for the project, and `/agent-discard` drops it (see [agent mode](commands.md)).
+- `/config` reads and edits the saved settings, such as the agent-mode worker count.
 - `/effort` sets the reasoning effort of models that support it (Copilot models that advertise it, OpenAI reasoning models, LibreChat).
 - `/usage` shows the quota of every connected GitHub Copilot account next to the Claude limits, and names the providers that expose no quota (OpenAI, LibreChat, Ollama, llama.cpp); `/export` exports the whole conversation, including turns answered by provider models.
 - MCP servers configured for Claude (`~/.claude.json`, `.mcp.json`) are passed to the provider session.
+
+### Context window of provider models
+
+Each provider model has a context window, taken from the first source that knows it: a `context_window` set on its entry in `providers.json` (for example `"context_window": 32768` for a llama.cpp server started with `-c 32768`), the size the provider's model list reports, the size an Ollama (`/api/show`) or llama.cpp (`/props`) server reports, and otherwise a default of 130 000 tokens. The status bar shows `Context: X% of <window>` against that window (`Context: <window>` until the first usage is measured), and `/context` says where the window comes from.
+
+The runtime's prompt is sized to the window:
+
+| Window | System prompt | MCP tools | Skills | Large tool outputs |
+| --- | --- | --- | --- | --- |
+| 100k tokens and more | complete | all loaded | project and `~/.claude` | runtime default |
+| 32k to 100k | rules without their examples | loaded on demand (tool search) past 12 tools | project and `~/.claude` | kept in a file past ~6% of the window |
+| under 32k | condensed guidance; safety and project instructions unchanged | all loaded on demand | project only | kept in a file past ~6% of the window |
+
+The orchestrator and worker tools of agent mode are always loaded. Switching to a model with a smaller window compacts the conversation first, on the current model, when it fills more than 75% of the new window; if it still does not fit, or the new window needs a different prompt size, the new model starts a fresh runtime that receives an excerpt of the conversation sized to its window. A notice names the old and new windows and each automatic compaction.
 
 In a Claude session, other Claude Code commands that do not call the model (`/cost`, `/color`, `/memory`...) still run through Claude while a provider model is selected. In a `--provider` session they are unavailable, and so are Anthropic account commands such as `/login` and `/extra-usage`.
 

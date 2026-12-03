@@ -373,22 +373,23 @@ pub(super) fn argument_candidates(
     }
 }
 
+/// The two ways back to a past message; `code` stays typeable for a file-only restore.
 fn rewind_restore_mode_candidates() -> Vec<SlashCandidate> {
     vec![
         SlashCandidate {
-            insert_value: "both".to_owned(),
-            primary: "Restore code and conversation".to_owned(),
-            secondary: Some("revert both code and conversation to that point".to_owned()),
-        },
-        SlashCandidate {
             insert_value: "conversation".to_owned(),
-            primary: "Restore conversation".to_owned(),
-            secondary: Some("rewind to that message while keeping current code".to_owned()),
+            primary: "Restore conversation only".to_owned(),
+            secondary: Some(
+                "rewind to that message and put it back in the input; files stay as they are"
+                    .to_owned(),
+            ),
         },
         SlashCandidate {
-            insert_value: "code".to_owned(),
-            primary: "Restore code".to_owned(),
-            secondary: Some("revert file changes while keeping the conversation".to_owned()),
+            insert_value: "both".to_owned(),
+            primary: "Restore conversation and files".to_owned(),
+            secondary: Some(
+                "also undo the file changes and actions made since that message".to_owned(),
+            ),
         },
     ]
 }

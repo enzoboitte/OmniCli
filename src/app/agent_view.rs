@@ -250,6 +250,8 @@ mod tests {
                 .collect(),
             active_task_ids: Vec::new(),
             max_parallel: 3,
+            plan_round: 1,
+            live: Vec::new(),
             activity: Vec::new(),
             summary: None,
             error: None,

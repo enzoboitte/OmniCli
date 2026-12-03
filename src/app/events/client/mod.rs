@@ -30,7 +30,9 @@ pub fn handle_client_event(app: &mut App, event: ClientEvent) {
         ClientEventFamily::Session => session::handle(app, event),
         ClientEventFamily::Subagents => crate::app::agents::apply_client_event(app, event),
         ClientEventFamily::Host => host::handle(app, event),
-        ClientEventFamily::GithubLogin => crate::app::providers_view::github_login_event(app, event),
+        ClientEventFamily::GithubLogin => {
+            crate::app::providers_view::github_login_event(app, event);
+        }
     }
 }
 

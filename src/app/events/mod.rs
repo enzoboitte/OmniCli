@@ -46,7 +46,7 @@ pub(crate) fn handle_local_cancel_enqueued(app: &mut App) {
 /// backend events.
 pub(crate) fn handle_local_prompt_dispatch_error(app: &mut App, message: &str) {
     app.request_active_surface_repaint();
-    turn::handle_turn_error_event(app, message, None, None, None, None);
+    turn::handle_turn_error_event(app, message, None, None, None, None, false);
 }
 
 /// Surface a synchronous slash-command dispatch failure without injecting a
@@ -265,6 +265,10 @@ fn dispatch_key_by_view(app: &mut App, key: crossterm::event::KeyEvent) -> Termi
             super::models_view::handle_key(app, key);
             TerminalEventOutcome::handled(true)
         }
+        SurfaceMode::Fullscreen(FullscreenView::Rewind) => {
+            super::rewind_view::handle_key(app, key);
+            TerminalEventOutcome::handled(true)
+        }
         SurfaceMode::Fullscreen(FullscreenView::Diff) => {
             super::diff_view::handle_key(app, key);
             TerminalEventOutcome::handled(true)
@@ -395,7 +399,8 @@ fn dispatch_paste_by_view(app: &mut App, text: &str) -> bool {
             | FullscreenView::Update
             | FullscreenView::Copy
             | FullscreenView::Diff
-            | FullscreenView::Agents,
+            | FullscreenView::Agents
+            | FullscreenView::Rewind,
         ) => false,
     }
 }

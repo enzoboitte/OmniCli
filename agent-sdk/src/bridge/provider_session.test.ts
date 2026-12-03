@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import type { AvailableModel, BridgeCommand, BridgeEventEnvelope, ProviderConfig } from "../types.js";
 import { emitSessionUpdate, replaceProtocolEventWriter, writeEvent } from "./events.js";
@@ -16,6 +19,9 @@ import {
   type ProviderPermissionDecision,
 } from "./provider_catalog.js";
 import { handleProviderCommand, resetProviderSessionsForTests } from "./provider_session.js";
+import { setCheckpointStoreForTests } from "./provider_checkpoints.js";
+import { readStoredTurns } from "./provider_history.js";
+import { clearAgentRun, loadAgentRun, saveAgentRun } from "./agent_run_store.js";
 import { claudeModeState } from "./permission_policy.js";
 
 let reviewReply = "";
@@ -28,13 +34,17 @@ interface FakeSession {
   aborted: number;
   disconnected: boolean;
   permission: (request: Record<string, unknown>) => Promise<ProviderPermissionDecision>;
+  /** History compactions, with the model the runtime was on when each ran. */
+  compactions: Array<{ params: unknown; model: string | undefined }>;
 }
+
+type FakeCompaction = (params: unknown) => { success: boolean; tokensRemoved: number; messagesRemoved: number };
 
 function model(id: string, name: string): AvailableModel {
   return { id, display_name: name, supports_effort: false, supported_effort_levels: [] };
 }
 
-function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] } {
+function installFakeBackend(copilotSignedIn = true, compact?: FakeCompaction): { sessions: FakeSession[] } {
   const sessions: FakeSession[] = [];
   const backend: ProviderBackend = {
     async copilotModels(endpoint) {
@@ -56,6 +66,7 @@ function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] }
         aborted: 0,
         disconnected: false,
         permission: options.onPermission,
+        compactions: [],
       };
       sessions.push(fake);
       return {
@@ -74,12 +85,26 @@ function installFakeBackend(copilotSignedIn = true): { sessions: FakeSession[] }
         disconnect: async () => {
           fake.disconnected = true;
         },
+        ...(compact
+          ? {
+              rpc: {
+                history: {
+                  compact: async (params?: unknown) => {
+                    fake.compactions.push({ params, model: fake.models.at(-1) });
+                    return compact(params);
+                  },
+                },
+              },
+            }
+          : {}),
       };
     },
     async shutdown() {},
   };
   resetProviderSessionsForTests();
   setProviderBackendForTests(backend);
+  // The git checkpoints have their own tests: here prompts start without saving the files.
+  setCheckpointStoreForTests({ save: () => undefined, restore: async () => ({ can_rewind: false, files_changed: [] }) });
   return { sessions };
 }
 
@@ -88,13 +113,22 @@ function captureEvents(t: test.TestContext): BridgeEventEnvelope[] {
   const restoreWriter = replaceProtocolEventWriter((line) => events.push(JSON.parse(line)));
   const previousKey = process.env.LIBRECHAT_API_KEY;
   process.env.LIBRECHAT_API_KEY = "test-key";
+  // Saved transcripts, checkpoints and agent runs stay out of the real profile, also those written on shutdown.
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), "omnicli-provider-"));
+  const previousDir = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = stateDir;
   t.after(async () => {
     await handleProviderCommand({ command: "shutdown" });
     restoreWriter();
     if (previousKey === undefined) delete process.env.LIBRECHAT_API_KEY;
     else process.env.LIBRECHAT_API_KEY = previousKey;
+    await clearAgentRun(process.cwd());
+    if (previousDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previousDir;
+    rmSync(stateDir, { recursive: true, force: true });
     resetProviderSessionsForTests();
     setProviderBackendForTests();
+    setCheckpointStoreForTests();
   });
   return events;
 }
@@ -256,7 +290,8 @@ test("Auto approves alone and Auto + Review follows the reviewer model", async (
   assert.deepEqual(connected.mode?.available_modes.map((mode) => mode.id), ["default", "auto", "autoReview"]);
   await handleProviderCommand({ command: "set_mode", session_id: sessionId, mode: "auto" });
   const update = [...events].reverse().find((event) => (event.update as { type?: string } | undefined)?.type === "mode_state_update");
-  assert.equal((update?.update as { mode: { current_mode_id: string } }).mode.current_mode_id, "auto");
+  assert.ok(update);
+  assert.equal((update.update as { mode: { current_mode_id: string } }).mode.current_mode_id, "auto");
   events.length = 0;
   assert.deepEqual(await session.permission({ kind: "shell", toolCallId: "c1", fullCommandText: "npm test" }), { kind: "approve-once" });
   assert.equal(events.filter((event) => event.event === "permission_request").length, 0);
@@ -411,6 +446,116 @@ test("one session switches between Claude and provider models and shares the con
   assert.equal(claudePrompt.chunks[1]?.value, "and now?");
 });
 
+/** A Claude session whose provider models come from `providers`, switched to `first`. */
+async function switchFromClaude(
+  t: test.TestContext,
+  providers: Extract<BridgeCommand, { command: "configure_providers" }>["providers"],
+  first: string,
+  compact?: FakeCompaction,
+): Promise<{ events: BridgeEventEnvelope[]; sessions: FakeSession[] }> {
+  const { sessions } = installFakeBackend(true, compact);
+  const events = captureEvents(t);
+  await handleProviderCommand({ command: "configure_providers", providers });
+  await catalogReady();
+  await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: {} });
+  writeEvent({
+    event: "connected",
+    session_id: "claude-1",
+    cwd: process.cwd(),
+    current_model: { resolved_id: "sonnet", display_name_short: "Sonnet", display_name_long: "Sonnet", supports_effort: false, supported_effort_levels: [], is_authoritative: true },
+    available_models: [model("sonnet", "Sonnet")],
+    mode: null,
+    fast_mode_state: "off",
+  });
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: first }), true);
+  return { events, sessions };
+}
+
+function notices(events: BridgeEventEnvelope[]): string[] {
+  return events
+    .map((event) => event.update as { type?: string; message?: string } | undefined)
+    .filter((update) => update?.type === "system_notice_update")
+    .map((update) => update?.message ?? "");
+}
+
+test("switching to a model with a smaller window compacts the conversation first, on the current model", async (t) => {
+  const { events, sessions } = await switchFromClaude(
+    t,
+    [{ name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k", context_window: 1_000_000 }],
+    "lc/agent_a",
+    () => ({ success: true, tokensRemoved: 150_000, messagesRemoved: 12 }),
+  );
+  const group = sessions[0];
+  assert.ok(group);
+  assert.equal(group.options.shaping?.window, 1_000_000, "the configured window overrides the 128k the provider lists");
+  group.emit({ type: "session.usage_info", data: { currentTokens: 200_000, tokenLimit: 1_000_000, messagesLength: 40 } });
+
+  events.length = 0;
+  // GPT X reports no window: it gets the default one.
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "copilot/gpt-x" }), true);
+  assert.equal(sessions.length, 1, "the SDK session keeps its compacted history");
+  assert.deepEqual(group.compactions, [{ params: { trigger: "model_switch", tokenLimit: 130_000 }, model: "lc/agent_a" }]);
+  assert.deepEqual(group.models, ["lc/agent_a", "gpt-x"]);
+  assert.ok(notices(events).some((message) => /compacted/i.test(message) && message.includes("130k")), notices(events).join("\n"));
+  assert.ok(notices(events).some((message) => message.includes("1M → 130k")), notices(events).join("\n"));
+  const usage = events.filter((event) => event.event === "context_usage").at(-1);
+  assert.deepEqual(usage && { percentage: usage.percentage, window: usage.window_tokens }, { percentage: 38, window: 130_000 });
+
+  // The status bar's request names the window too.
+  await handleProviderCommand({ command: "get_context_usage", session_id: "claude-1" });
+  assert.equal(events.filter((event) => event.event === "context_usage").at(-1)?.window_tokens, 130_000);
+});
+
+test("a conversation that still does not fit the smaller window moves to a fresh runtime", async (t) => {
+  const { sessions } = await switchFromClaude(
+    t,
+    [{ name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k", context_window: 1_000_000 }],
+    "lc/agent_a",
+    () => ({ success: true, tokensRemoved: 10_000, messagesRemoved: 1 }),
+  );
+  const group = sessions[0];
+  assert.ok(group);
+  group.emit({ type: "session.usage_info", data: { currentTokens: 400_000, tokenLimit: 1_000_000, messagesLength: 80 } });
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "copilot/gpt-x" }), true);
+  assert.equal(group.compactions.length, 1);
+  assert.deepEqual(group.models, ["lc/agent_a"], "the oversized history never reaches the smaller model");
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[1]?.options.model, "gpt-x");
+  assert.equal(group.disconnected, true);
+});
+
+test("a model with a small window gets a runtime shaped to it, with a bounded excerpt of the conversation", async (t) => {
+  const { events, sessions } = await switchFromClaude(
+    t,
+    [
+      { name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k" },
+      { name: "tiny", kind: "librechat", base_url: "https://tiny.test/v1", api_key: "k", context_window: 16_000 },
+    ],
+    "lc/agent_a",
+  );
+  const group = sessions[0];
+  assert.ok(group);
+  assert.equal(group.options.shaping?.tier, "full");
+  assert.equal(await handleProviderCommand(prompt("claude-1", "m1", "x".repeat(50_000))), true);
+  group.emit({ type: "assistant.message", data: { messageId: "a1", content: "y".repeat(50_000) } });
+  group.emit({ type: "session.idle", data: {} });
+
+  events.length = 0;
+  assert.equal(await handleProviderCommand({ command: "set_model", session_id: "claude-1", model: "tiny/agent_a" }), true);
+  assert.equal(sessions.length, 2, "a smaller tier reopens the runtime with the shaped prompt");
+  const small = sessions[1];
+  assert.ok(small);
+  assert.equal(small.options.shaping?.tier, "minimal");
+  assert.equal(small.options.shaping?.projectSkillsOnly, true);
+  assert.equal(small.options.shaping?.deferThreshold, 0, "MCP tools wait behind tool search");
+  assert.ok(notices(events).some((message) => message.includes("128k → 16k") && /project skills only/.test(message)), notices(events).join("\n"));
+
+  assert.equal(await handleProviderCommand(prompt("claude-1", "m2", "next")), true);
+  const sent = small.sent[0] ?? "";
+  assert.match(sent, /<conversation_context>[\s\S]*<\/conversation_context>\n\nnext$/);
+  assert.ok(sent.length < 16_000 * 3.5 * 0.2, `the excerpt fits the small window (${sent.length} chars)`);
+});
+
 test("a new session opens on the saved provider model without Claude, and on Claude once it is gone", async (t) => {
   const { sessions } = installFakeBackend();
   const events = captureEvents(t);
@@ -515,7 +660,7 @@ test("agent mode plans read-only, runs each task in a fresh worker and summarize
   await handleProviderCommand(prompt(sessionId, "m1", "Add a greeting command"));
   await waitFor(() => sessions.length === 2, "the orchestrator");
   const orchestrator = sessions[1] as FakeSession;
-  assert.deepEqual(orchestrator.options.availableTools, ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task"]);
+  assert.deepEqual(orchestrator.options.availableTools, ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task", "answer_directly"]);
   assert.deepEqual((await orchestrator.permission({ kind: "write", fileName: "src/a.rs" })).kind, "reject", "the orchestrator cannot write");
   assert.equal((await orchestrator.permission({ kind: "shell", fullCommandText: "rm -rf ." })).kind, "reject", "the orchestrator cannot run commands");
   assert.match(orchestrator.sent[0] as string, /Add a greeting command[\s\S]*<\/todo_state>$/, "the Todo state ends the message");
@@ -598,15 +743,110 @@ test("agent mode ends a run whose orchestrator makes no progress", async (t) => 
   await handleProviderCommand(prompt(sessionId, "m1", "Do something"));
   await waitFor(() => sessions.length === 2, "the orchestrator");
   const orchestrator = sessions[1] as FakeSession;
-  orchestrator.emit({ type: "session.idle", data: {} });
+  const inspectOnly = () => {
+    orchestrator.emit({ type: "tool.execution_start", data: { toolCallId: "v", toolName: "view", arguments: { path: "src" } } });
+    orchestrator.emit({ type: "session.idle", data: {} });
+  };
+  inspectOnly();
   for (let turn = 2; turn <= 3; turn += 1) {
     await waitFor(() => orchestrator.sent.length === turn, `nudge ${turn}`);
     assert.match(orchestrator.sent[turn - 1] as string, /Call create_todo now[\s\S]*<\/todo_state>$/);
-    orchestrator.emit({ type: "session.idle", data: {} });
+    inspectOnly();
   }
   await waitFor(() => events.some((event) => event.event === "turn_error"), "the failed turn");
   assert.equal(orchestrator.sent.length, 3, "no orchestrator turn past the idle limit");
   assert.equal(sessions.length, 2, "no worker or summary runs without a Todo");
-  assert.match(String(events.find((event) => event.event === "turn_error")?.message), /no progress/);
+  const error = events.find((event) => event.event === "turn_error");
+  assert.match(String(error?.message), /no progress/);
+  assert.equal(error?.recoverable, true, "the session takes the next prompt after a failed run");
   assert.equal(lastRun(events)?.phase, "failed");
+});
+
+test("an interrupted agent run is announced, resumes with /agent-resume where it stopped, and /agent-discard drops it", async (t) => {
+  const { events, sessions } = await startProviderOnlySession(t, "bypassPermissions");
+  const task = (id: string, status: "validated" | "in_progress" | "pending", depends_on: string[] = []) => ({
+    id, objective: `Task ${id}`, depends_on, files: [`src/${id}.js`], status, attempts: status === "pending" ? 0 : 1,
+    ...(status === "validated" ? { report: "STATUS: done" } : {}),
+  });
+  await saveAgentRun({
+    version: 1, cwd: process.cwd(), session_id: "old", request: "Port the app", state: "running", saved_at: Date.now(),
+    tasks: [task("a", "validated"), task("b", "in_progress"), task("c", "pending", ["b"])], briefs: {},
+  });
+  await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { provider: { kind: "librechat", model: "agent_a", base_url: "https://example.test/v1" } } });
+  const reopened = events.filter((event) => event.event === "connected" || event.event === "session_replaced").at(-1);
+  const sessionId = reopened?.session_id as string;
+  const notice = events.find((event) => (event.update as { type?: string } | undefined)?.type === "system_notice_update");
+  assert.match((notice?.update as { message?: string } | undefined)?.message ?? "", /1\/3 tasks validated[\s\S]*\/agent-resume[\s\S]*\/agent-discard/, "a new session offers to resume the run");
+
+  const opened = sessions.length;
+  await handleProviderCommand(prompt(sessionId, "m1", "/agent-resume"));
+  await waitFor(() => sessions.length === opened + 2, "the orchestrator and the worker of the cut-off task");
+  const mode = events.filter((event) => (event.update as { type?: string } | undefined)?.type === "execution_mode_update").at(-1);
+  assert.equal((mode?.update as { execution_mode?: string } | undefined)?.execution_mode, "agent", "resuming switches to agent mode");
+  assert.match(sessions.slice(opened).map((session) => session.sent[0] ?? "").join("\n"), /# Your task \(b\)/, "only b restarts: a stays validated and c waits for b");
+  assert.equal(lastRun(events)?.tasks.find((entry) => entry.id === "a")?.status, "validated");
+  await handleProviderCommand({ command: "cancel_turn", session_id: sessionId });
+  for (const session of sessions.slice(opened)) session.emit({ type: "session.idle", data: { aborted: true } });
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the stopped run");
+  assert.equal((await loadAgentRun(process.cwd()))?.state, "interrupted", "a stopped run stays saved");
+
+  await handleProviderCommand(prompt(sessionId, "m2", "/agent-discard"));
+  await waitFor(() => events.filter((event) => event.event === "turn_complete").length === 2, "the discard");
+  assert.equal(await loadAgentRun(process.cwd()), undefined);
+});
+
+test("/rewind goes back to a saved prompt: earlier turns stay, the prompt returns to the input, files follow on request", async (t) => {
+  const { events, session, sessionId, sessions } = await startProviderOnlySession(t);
+  for (const [uuid, question, answer] of [["m1", "First question", "First answer"], ["m2", "Second question", "Second answer"]] as const) {
+    await handleProviderCommand(prompt(sessionId, uuid, question));
+    session.emit({ type: "assistant.message", data: { messageId: `a-${uuid}`, content: answer } });
+    session.emit({ type: "session.idle", data: {} });
+  }
+
+  events.length = 0;
+  await handleProviderCommand({ command: "get_rewind_targets", session_id: sessionId });
+  const listed = events.find((event) => event.event === "rewind_targets");
+  assert.ok(listed);
+  assert.deepEqual(
+    (listed.targets as Array<{ uuid: string; input_text: string }>).map((target) => [target.uuid, target.input_text]),
+    [["m2", "Second question"], ["m1", "First question"]],
+  );
+
+  events.length = 0;
+  await handleProviderCommand({ command: "rewind", session_id: sessionId, target_user_message_id: "m2", restore_mode: "conversation", launch_settings: {} });
+  const replaced = events.find((event) => event.event === "session_replaced");
+  assert.ok(replaced, "the app replays the shortened conversation");
+  assert.equal(replaced.session_id, sessionId);
+  assert.equal(replaced.restored_input, "Second question");
+  const replayed = JSON.stringify(replaced.history_updates);
+  assert.ok(replayed.includes("First question") && replayed.includes("First answer"));
+  assert.ok(!replayed.includes("Second"), "the rewound turn and its answer are gone");
+  assert.ok(!events.some((event) => event.event === "rewind_result"), "a conversation rewind touches no file");
+  assert.deepEqual(readStoredTurns(sessionId).map((turn) => turn.text), ["First question", "First answer"]);
+
+  const fresh = sessions.at(-1);
+  assert.ok(fresh && fresh !== session && session.disconnected, "a fresh runtime forgets the later turns");
+  await handleProviderCommand(prompt(sessionId, "m3", "Try again"));
+  const sent = fresh.sent.at(-1) ?? "";
+  assert.ok(sent.includes("First answer") && sent.endsWith("Try again") && !sent.includes("Second"));
+  fresh.emit({ type: "session.idle", data: {} });
+
+  const restored: string[] = [];
+  setCheckpointStoreForTests({
+    save: () => undefined,
+    restore: async (_session, _cwd, turnId) => {
+      restored.push(turnId);
+      return { can_rewind: true, files_changed: ["src/app.ts"], insertions: 2, deletions: 1 };
+    },
+  });
+  events.length = 0;
+  await handleProviderCommand({ command: "rewind", session_id: sessionId, target_user_message_id: "m1", restore_mode: "both", launch_settings: {} });
+  assert.deepEqual(restored, ["m1"], "the files go back to before that prompt");
+  assert.deepEqual(eventNames(events).filter((name) => !name.startsWith("update:")), ["session_replaced", "rewind_result"]);
+  const result = events.find((event) => event.event === "rewind_result");
+  assert.ok(result);
+  assert.equal(result.status, "success");
+  assert.deepEqual((result.file_result as { files_changed: string[] }).files_changed, ["src/app.ts"]);
+  assert.equal(events.find((event) => event.event === "session_replaced")?.restored_input, "First question");
+  assert.deepEqual(readStoredTurns(sessionId), []);
 });

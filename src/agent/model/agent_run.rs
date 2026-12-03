@@ -39,6 +39,8 @@ impl ExecutionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentTaskStatus {
+    /// Written by the orchestrator's current turn: nothing starts until the plan is locked.
+    Planned,
     Pending,
     InProgress,
     Validated,
@@ -100,6 +102,36 @@ pub struct AgentActivityLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLiveState {
+    /// The request is sent and the model has answered nothing yet.
+    Waiting,
+    Thinking,
+    Writing,
+    Tool,
+}
+
+/// What the orchestrator or one running worker is doing right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLiveStatus {
+    /// The worker's task; `None` for the orchestrator.
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub state: AgentLiveState,
+    /// The running tool.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// When the turn started, in milliseconds since the Unix epoch.
+    pub started_at_ms: u64,
+    /// Reasoning and text produced since the model last acted.
+    #[serde(default)]
+    pub output_chars: u64,
+    /// Share of the context window in use, when reported.
+    #[serde(default)]
+    pub context_percent: Option<u8>,
+}
+
 /// The agent-mode state of the running or last prompt; each update replaces the previous one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRunSnapshot {
@@ -112,9 +144,15 @@ pub struct AgentRunSnapshot {
     /// How many workers may run at once in this run.
     #[serde(default)]
     pub max_parallel: u32,
+    /// Planning rounds locked so far; 0 while the first plan is being written.
+    #[serde(default)]
+    pub plan_round: u32,
     /// Recent activity of the orchestrator and the running workers.
     #[serde(default)]
     pub activity: Vec<AgentActivityLine>,
+    /// What the orchestrator and each running worker are doing now.
+    #[serde(default)]
+    pub live: Vec<AgentLiveStatus>,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
@@ -150,6 +188,12 @@ impl AgentRunSnapshot {
     #[must_use]
     pub fn is_running(&self, task_id: &str) -> bool {
         self.active_task_ids.iter().any(|id| id == task_id)
+    }
+
+    /// Whether the orchestrator is still writing the plan: no worker starts meanwhile.
+    #[must_use]
+    pub fn is_planning(&self) -> bool {
+        self.tasks.iter().any(|task| task.status == AgentTaskStatus::Planned)
     }
 
     /// The dependencies of `task` that are not validated yet.

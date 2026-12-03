@@ -804,7 +804,8 @@ export interface SessionLaunchSettings {
 
 export type ExecutionMode = "classic" | "agent";
 
-export type AgentTaskStatus = "pending" | "in_progress" | "validated" | "failed";
+/** `planned`: created by the orchestrator's current turn; no worker starts until the turn ends and the plan is locked. */
+export type AgentTaskStatus = "planned" | "pending" | "in_progress" | "validated" | "failed";
 
 export interface AgentTask {
   id: string;
@@ -838,10 +839,30 @@ export interface AgentRunSnapshot {
   active_task_ids: string[];
   /** How many workers may run at once in this run. */
   max_parallel: number;
+  /** Planning rounds locked so far; 0 while the first plan is being written. */
+  plan_round: number;
   /** Recent activity of the orchestrator and the running workers; a task's lines go once it is validated or restarted. */
   activity: AgentActivityLine[];
+  /** What the orchestrator (no task_id) and each running worker are doing right now. */
+  live: AgentLiveStatus[];
   summary?: string;
   error?: string;
+}
+
+/** The live state of one model turn of an agent run. */
+export interface AgentLiveStatus {
+  /** The worker's task; absent for the orchestrator. */
+  task_id?: string;
+  /** "waiting": the request is sent and nothing came back yet. */
+  state: "waiting" | "thinking" | "writing" | "tool";
+  /** The tool running, for "tool". */
+  detail?: string;
+  /** When the turn started, in milliseconds since the Unix epoch. */
+  started_at_ms: number;
+  /** Reasoning and text produced since the model last acted. */
+  output_chars: number;
+  /** Share of the context window in use, when the runtime reported it. */
+  context_percent?: number;
 }
 
 /**
@@ -876,7 +897,7 @@ export interface ProviderConfig {
   copilot_account?: string;
 }
 
-/** A provider connection saved in the app. Secrets come from the OS keychain. */
+/** A provider connection saved in the app. Secrets come from `provider-secrets.json`. */
 export interface ProviderEndpoint {
   /** Unique name, also the prefix of its model ids (`name/model`). */
   name: string;
@@ -887,6 +908,8 @@ export interface ProviderEndpoint {
   account?: string;
   /** GitHub token (github-copilot only); without `account` it signs in its own account. */
   token?: string;
+  /** Context window in tokens of every model of the entry, over what the provider or its server reports. */
+  context_window?: number;
 }
 
 export type ProviderState = "connected" | "error" | "pending";
@@ -1425,6 +1448,8 @@ export type BridgeEvent =
       assistant_error?: ApiRetryError;
       api_error_status?: number;
       terminal_reason?: TerminalReason;
+      /** The session stays usable: the next prompt can be sent right away. */
+      recoverable?: boolean;
     }
   | { event: "slash_error"; session_id: string; message: string }
   | {
@@ -1472,6 +1497,8 @@ export type BridgeEvent =
       event: "context_usage";
       session_id: string;
       percentage?: number;
+      /** The context window the percentage is measured against. */
+      window_tokens?: number;
     }
   | {
       event: "usage_snapshot";

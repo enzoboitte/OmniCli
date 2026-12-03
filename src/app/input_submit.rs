@@ -308,6 +308,7 @@ mod tests {
                 queued_turn_count: Some(0),
                 api_error_status: Some(429),
                 terminal_reason: Some(crate::agent::types::TerminalReason::ApiError),
+                recoverable: false,
             },
         );
         assert_eq!(app.input.text(), "next draft [Image #1]");

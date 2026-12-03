@@ -274,6 +274,7 @@ fn completion_delivery_follows_admitted_turn_outcomes_and_recovers_after_suppres
                     queued_turn_count: Some(0),
                     api_error_status: Some(429),
                     terminal_reason: Some(R::ApiError),
+                    recoverable: false,
                 },
             );
         } else {

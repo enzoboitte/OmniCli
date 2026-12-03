@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import { EFFORT_LEVELS } from "../types.js";
 import type { AgentSessionSpec, AgentTool } from "./orchestrator.js";
+import { type ContextShaping, type ContextSource, systemMessageConfig, windowOf } from "./context_budget.js";
 import { asRecordOrNull } from "./shared.js";
 
 /** A model of the catalog: `id` is what the app selects, `sdkId` what the Copilot runtime selects. */
@@ -15,8 +16,10 @@ export interface CatalogModel extends AvailableModel {
   sdkId: string;
   /** Name of the catalog entry serving the model. */
   provider: string;
-  /** Context window in tokens, as the provider's API reports it. */
+  /** Context window in tokens, once known. */
   contextWindow?: number;
+  /** Who told `contextWindow`. */
+  contextSource?: ContextSource;
 }
 
 /** The runtime's measurement of a session's context window. */
@@ -46,6 +49,8 @@ export interface ResolvedEndpoint {
    * models are then served straight from the API, as an OpenAI-compatible provider.
    */
   copilotApi?: string;
+  /** Context window set in the configuration for every model of the entry. */
+  contextWindow?: number;
   detected: boolean;
   /** Why the endpoint could not be resolved (missing key or token). */
   error?: string;
@@ -71,7 +76,7 @@ export interface ProviderSessionHandle {
   sendAndWait?(options: { prompt: string }, timeout?: number): Promise<{ data?: { content?: string } } | undefined>;
   /** Copilot SDK session RPCs; absent in tests. */
   rpc?: {
-    history?: { compact?: (params?: { customInstructions?: string; trigger?: "manual" }) => Promise<{ success: boolean; tokensRemoved: number; messagesRemoved: number }> };
+    history?: { compact?: (params?: { customInstructions?: string; trigger?: "manual" | "model_switch"; tokenLimit?: number }) => Promise<{ success: boolean; tokensRemoved: number; messagesRemoved: number }> };
     quota?: { get?: () => Promise<{ snapshots: Record<string, { isUnlimitedEntitlement: boolean; remainingPercentage: number; resetDateEpochMs?: number } | undefined> }> };
     mcp?: { list?: () => Promise<{ servers: Array<{ name: string; status: string; error?: string }> }> };
     metadata?: { contextInfo?: (params: { promptTokenLimit: number; outputTokenLimit: number; resolveOutputTokenLimit?: boolean }) => Promise<{ contextInfo?: ProviderContextInfo | null }> };
@@ -101,6 +106,8 @@ export interface OpenSessionOptions {
   availableTools?: string[];
   systemMessage?: string;
   hooks?: AgentSessionSpec["hooks"];
+  /** The runtime prompt, tools and skills sized to the model's context window. */
+  shaping?: ContextShaping;
 }
 
 export interface ProviderUserInputRequest {
@@ -346,7 +353,7 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
         display_name: model.name || model.id,
         description: `${PROVIDER_LABELS[endpoint.kind]} (${login}${api ? ", direct API" : ""})`,
         ...effortSupport(model.efforts ?? []),
-        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+        ...windowFields(endpoint, `${endpoint.name}/${model.id}`, model.contextWindow),
       }));
       return { endpoint: resolved, status: { ...baseStatus(resolved, "connected"), model_count: catalog.length }, models: catalog };
     }
@@ -368,8 +375,9 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
         .filter((model) => /^gemini/i.test(model.id) && !NON_CHAT_GEMINI_MODEL.test(model.id));
     }
     const host = endpoint.baseUrl ? safeHost(endpoint.baseUrl) : undefined;
-    const catalog = listed.map((model): CatalogModel => ({
+    const catalog = listed.map(({ contextWindow, ...model }): CatalogModel => ({
       ...model,
+      ...windowFields(endpoint, `${endpoint.name}/${model.id}`, contextWindow),
       ...(REASONING_MODEL.test(model.id) || endpoint.kind === "librechat" || GEMINI_THINKING_MODEL.test(model.id) ? effortSupport(["low", "medium", "high"]) : {}),
       id: `${endpoint.name}/${model.id}`,
       sdkId: `${endpoint.name}/${model.id}`,
@@ -386,6 +394,33 @@ async function discoverEntry(endpoint: ResolvedEndpoint): Promise<CatalogEntry> 
       models: [],
     };
   }
+}
+
+/** Windows the servers of models reported once probed (`name/model` ids): they outlive catalog refreshes. */
+const serverWindows = new Map<string, number | undefined>();
+
+/** A model's context window: configured, listed by the provider, then as its server reported it. */
+function windowFields(endpoint: ResolvedEndpoint, id: string, listed: number | undefined): Pick<CatalogModel, "contextWindow" | "contextSource"> {
+  if (endpoint.contextWindow) return { contextWindow: endpoint.contextWindow, contextSource: "configured" };
+  if (listed) return { contextWindow: listed, contextSource: "provider" };
+  if (!serverWindows.has(id)) return {};
+  const probed = serverWindows.get(id);
+  return probed ? { contextWindow: probed, contextSource: "server" } : { contextSource: "default" };
+}
+
+/**
+ * The window of a model, probing its server once when neither the configuration nor the provider
+ * tells it, with `DEFAULT_CONTEXT_WINDOW` when nothing does.
+ */
+export async function resolveContextWindow(model: CatalogModel): Promise<number> {
+  if (!model.contextSource) {
+    const entry = catalogEntry(model.provider);
+    const probed = entry ? await probeContextWindow(entry.endpoint, model.id.slice(model.provider.length + 1)) : undefined;
+    serverWindows.set(model.id, probed);
+    if (probed) model.contextWindow = probed;
+    model.contextSource = probed ? "server" : "default";
+  }
+  return windowOf(model);
 }
 
 function safeHost(url: string): string | undefined {
@@ -429,7 +464,12 @@ async function resolveEndpoints(): Promise<ResolvedEndpoint[]> {
 }
 
 async function resolveConfigured(endpoint: ProviderEndpoint): Promise<ResolvedEndpoint> {
-  const base: ResolvedEndpoint = { name: endpoint.name, kind: endpoint.kind, detected: false };
+  const base: ResolvedEndpoint = {
+    name: endpoint.name,
+    kind: endpoint.kind,
+    ...(endpoint.context_window && endpoint.context_window > 0 ? { contextWindow: endpoint.context_window } : {}),
+    detected: false,
+  };
   if (endpoint.kind === "github-copilot") {
     // A token alone signs in its own GitHub account.
     if (endpoint.token) return { ...base, ...(endpoint.account ? { account: endpoint.account } : {}), token: endpoint.token };
@@ -559,7 +599,7 @@ export function listedContextWindow(model: Record<string, unknown>): number | un
  * The context window a local server runs a model with, when `/models` does not say:
  * Ollama's `/api/show`, then llama.cpp's `/props`.
  */
-export async function probeContextWindow(endpoint: ResolvedEndpoint, modelId: string): Promise<number | undefined> {
+async function probeContextWindow(endpoint: ResolvedEndpoint, modelId: string): Promise<number | undefined> {
   if (!endpoint.baseUrl || (endpoint.kind !== "ollama" && endpoint.kind !== "llama-cpp")) return undefined;
   const root = endpoint.baseUrl.replace(/\/v1$/, "");
   const headers: Record<string, string> = {
@@ -722,9 +762,14 @@ function createCopilotBackend(): ProviderBackend {
     },
     async openSession(options) {
       const instance = await client(options.copilot?.token);
+      const shaping = options.shaping;
+      const systemMessage = systemMessageConfig(shaping, options.systemMessage);
       const toolOptions = {
-        ...(options.tools && options.tools.length > 0 ? { definitions: options.tools } : {}),
+        // The bridge's own tools are the role's whole job: never hidden behind tool search.
+        ...(options.tools && options.tools.length > 0 ? { definitions: options.tools.map((tool) => ({ ...tool, defer: "never" as const })) } : {}),
         ...(options.availableTools ? { availableTools: options.availableTools } : {}),
+        ...(shaping?.deferThreshold !== undefined ? { search: { enabled: true, deferThreshold: shaping.deferThreshold } } : {}),
+        ...(shaping?.largeOutputBytes !== undefined ? { largeOutput: { maxSizeBytes: shaping.largeOutputBytes } } : {}),
       };
       const session = await instance.createSession({
         model: options.model,
@@ -735,7 +780,7 @@ function createCopilotBackend(): ProviderBackend {
         permissions: { onRequest: async (request: unknown) => options.onPermission(asRecordOrNull(request) ?? {}) },
         events: { streaming: true },
         ...(Object.keys(toolOptions).length > 0 ? { tools: toolOptions } : {}),
-        ...(options.systemMessage ? { systemMessage: { mode: "append", content: options.systemMessage } } : {}),
+        ...(systemMessage ? { systemMessage } : {}),
         ...(options.hooks && (options.hooks.onPreToolUse || options.hooks.onPostToolUse) ? { hooks: { handlers: options.hooks } } : {}),
         ...(options.onUserInput
           ? {
@@ -775,7 +820,7 @@ function createCopilotBackend(): ProviderBackend {
                     provider: endpoint.name,
                     name: model.display_name,
                     // The runtime sizes compaction and its usage reports to this window.
-                    ...(model.contextWindow ? { maxContextWindowTokens: model.contextWindow } : {}),
+                    maxContextWindowTokens: windowOf(model),
                   }))),
               },
             }

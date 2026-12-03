@@ -297,7 +297,7 @@ async fn validation_connection_retry_and_admission_preserve_the_exact_response()
 
 #[tokio::test(flavor = "current_thread")]
 async fn unsupported_accept_is_refused_and_decline_waits_for_matching_sdk_settlement() {
-    tokio::task::LocalSet::new().run_until(async {
+    tokio::task::LocalSet::new().run_until(Box::pin(async {
         let mut app = app();
         let mut commands = connect(&mut app);
         let mut unsupported = request("declined-request");
@@ -320,7 +320,7 @@ async fn unsupported_accept_is_refused_and_decline_waits_for_matching_sdk_settle
         press(&mut app, KeyCode::Down, KeyModifiers::NONE);
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         response(&mut app, &mut commands, "session-1", "cancelled-unsupported", Cancel, None).await;
-    }).await;
+    })).await;
 }
 
 fn url_request(id: &str, url: Option<&str>) -> types::ElicitationRequest {
@@ -459,7 +459,7 @@ async fn both_shift_tab_encodings_edit_only_the_previous_field() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn optional_answers_omit_restore_and_reinclude_without_losing_the_draft() {
-    tokio::task::LocalSet::new().run_until(async {
+    tokio::task::LocalSet::new().run_until(Box::pin(async {
         for scenario in ["omit", "restore", "invalid-omitted", "invalid-restored", "edit", "paste"] {
             let mut app = app();
             let mut commands = connect(&mut app);
@@ -503,7 +503,7 @@ async fn optional_answers_omit_restore_and_reinclude_without_losing_the_draft() 
             press(&mut app, KeyCode::Enter, KeyModifiers::CONTROL);
             response(&mut app, &mut commands, "session-1", scenario, Accept, Some(expected)).await;
         }
-    }).await;
+    })).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

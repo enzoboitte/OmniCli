@@ -126,6 +126,7 @@ pub(in crate::app) fn create_app_with_settings_and_home(
         settings_home_override: home_override,
         providers_view: None,
         models_view: None,
+        rewind_view: None,
         saved_model_session: None,
         transcript: Transcript::new(vec![super::ChatMessage::welcome(
             env!("CARGO_PKG_VERSION"),
@@ -170,6 +171,7 @@ pub(in crate::app) fn create_app_with_settings_and_home(
         slash: super::slash::SlashAutocomplete::default(),
         subagent: None,
         pending_submit: None,
+        double_press: None,
         mouse_text_selection: false,
         chat_selection: None,
         chat_live_area: ratatui::layout::Rect::default(),

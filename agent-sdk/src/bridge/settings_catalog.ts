@@ -28,7 +28,7 @@ const DEFINITIONS: Definition[] = [
   ["enableWorkflows", "Dynamic workflows", "Allow workflow orchestration when available for your account.", "boolean"],
   ["workflowKeywordTriggerEnabled", "Workflow keyword trigger", "Allow keyword-triggered workflows.", "boolean"],
   ["workflowSizeGuideline", "Workflow size", "Agent-count guideline: small aims below 5, medium below 10, large below 50; unrestricted gives no guideline. Account restrictions still apply.", "string", ["unrestricted", "small", "medium", "large"]],
-  [MAX_PARALLEL_AGENTS_SETTING, "Agent mode: parallel workers", `Workers an agent-mode run executes at once, from ${MAX_PARALLEL_AGENTS.min} to ${MAX_PARALLEL_AGENTS.max}. Tasks whose dependencies are validated start as slots free up. Read when an agent run starts. Default: ${MAX_PARALLEL_AGENTS.default}.`, "number"],
+  [MAX_PARALLEL_AGENTS_SETTING, "Agent mode: parallel workers", `Workers an agent-mode run executes at once, from ${MAX_PARALLEL_AGENTS.min} to ${MAX_PARALLEL_AGENTS.max}. Tasks whose dependencies are validated start as slots free up. A change applies at once, also to a running run. Default: ${MAX_PARALLEL_AGENTS.default}.`, "number"],
   ["permissions.defaultMode", "Default permission mode", "Starting permission mode for new sessions, subject to workspace trust and account restrictions.", "string", ["default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"], ["user"]],
   ["worktree.baseRef", "Worktree base ref", "Base used when creating a worktree.", "string", ["fresh", "head"]],
   ["useAutoModeDuringPlan", "Auto mode during planning", "Allow native auto mode while planning when the model, account and permission policy support it.", "boolean", undefined, ["user", "local"]],

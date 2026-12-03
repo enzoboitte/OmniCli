@@ -14,6 +14,7 @@ pub enum FullscreenView {
     Agents,
     Providers,
     Models,
+    Rewind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +80,9 @@ pub(crate) fn dismiss_fullscreen_on_interrupt(app: &mut App) {
         }
         FullscreenView::Models => {
             app.models_view = None;
+        }
+        FullscreenView::Rewind => {
+            app.rewind_view = None;
         }
         FullscreenView::Diff | FullscreenView::Config | FullscreenView::Trusted => {}
         FullscreenView::SessionPicker => {

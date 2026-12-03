@@ -32,6 +32,9 @@ pub(super) struct ChatTerminalSession<I: TerminalIo = NativeTerminalIo> {
     was_reading: bool,
     /// Screen rows to refill with committed history after reading uncovers them.
     restore_tail: Option<u16>,
+    /// History was replayed into scrollback while reading covered the screen, so
+    /// the covered rows no longer hold a tail that is missing from scrollback.
+    replayed_while_reading: bool,
 }
 
 struct ReplayPreparation {
@@ -154,6 +157,7 @@ impl ChatTerminalSession {
             preparation: None,
             was_reading: false,
             restore_tail: None,
+            replayed_while_reading: false,
         }
     }
 }
@@ -200,6 +204,7 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
             );
         }
         app.chat_render.invalidate_live_anchor();
+        self.replayed_while_reading = self.was_reading;
         self.history.reset_for_purge_replay();
         self.preparation = Some(Box::new(ReplayPreparation::new(app)));
     }
@@ -277,12 +282,15 @@ impl<I: TerminalIo> ChatTerminalSession<I> {
         }
         let reading = app.chat_render.viewport.is_reading();
         if reading && !self.was_reading {
+            self.replayed_while_reading = false;
             self.terminal.cover_owned_rows();
         } else if self.was_reading && !reading {
             // Reading covered the screen with its own copy of history: repaint the
             // committed tail there instead of resuming live mode over a blank screen.
             match self.terminal.uncover() {
-                Ok(rows) if self.preparation.is_none() => self.restore_tail = Some(rows),
+                Ok(rows) if self.preparation.is_none() && !self.replayed_while_reading => {
+                    self.restore_tail = Some(rows);
+                }
                 Ok(_) => self.clear_for_purge_replay(
                     app,
                     ChatPurgeReplayOptions::terminal_history_out_of_sync(),
@@ -1701,6 +1709,7 @@ mod tests {
             preparation: None,
             was_reading: false,
             restore_tail: None,
+            replayed_while_reading: false,
         }
     }
 

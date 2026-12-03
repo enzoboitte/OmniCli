@@ -4,7 +4,7 @@
 //! `ClientEvent` messages, and handles permission request/response forwarding.
 
 use crate::agent::client::AgentConnection;
-use crate::agent::error_handling::parse_turn_error_class;
+use crate::agent::error_handling::{classify_turn_error, parse_turn_error_class};
 use crate::agent::events::ClientEvent;
 use crate::agent::model;
 use crate::agent::types;
@@ -177,9 +177,14 @@ pub(super) async fn handle_bridge_event(
             error_kind,
             api_error_status,
             terminal_reason,
+            recoverable,
             ..
         } => {
-            if let Some(class) = error_kind.as_deref().and_then(parse_turn_error_class) {
+            let class = error_kind
+                .as_deref()
+                .and_then(parse_turn_error_class)
+                .or_else(|| recoverable.then(|| classify_turn_error(&message)));
+            if let Some(class) = class {
                 let _ = event_tx
                     .send(ClientEvent::TurnErrorClassified {
                         session_id,
@@ -188,6 +193,7 @@ pub(super) async fn handle_bridge_event(
                         queued_turn_count,
                         api_error_status,
                         terminal_reason,
+                        recoverable,
                     })
                     .await;
             } else {
@@ -328,9 +334,10 @@ pub(super) async fn handle_bridge_event(
                 })
                 .await;
         }
-        crate::agent::wire::BridgeEvent::ContextUsage { session_id, percentage } => {
-            let _ =
-                event_tx.send(ClientEvent::ContextUsageReceived { session_id, percentage }).await;
+        crate::agent::wire::BridgeEvent::ContextUsage { session_id, percentage, window_tokens } => {
+            let _ = event_tx
+                .send(ClientEvent::ContextUsageReceived { session_id, percentage, window_tokens })
+                .await;
         }
         crate::agent::wire::BridgeEvent::UsageSnapshot { session_id, snapshot, error } => {
             let _ = event_tx

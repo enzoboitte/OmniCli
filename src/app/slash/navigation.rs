@@ -62,13 +62,22 @@ fn request_rewind_targets_for_active_argument(app: &mut App, detection: &SlashDe
     let SlashContext::Argument { command, arg_index, .. } = &detection.context else {
         return;
     };
-    if command != "/rewind" || *arg_index != 0 || app.sdk_inventory.rewind_targets_in_flight {
+    if command != "/rewind" || *arg_index != 0 {
+        return;
+    }
+    request_rewind_targets(app, false);
+}
+
+/// Load the prompts of the active session that `/rewind` can go back to; `refresh` reloads them
+/// even when they are already loaded for this session.
+pub(crate) fn request_rewind_targets(app: &mut App, refresh: bool) {
+    if app.sdk_inventory.rewind_targets_in_flight {
         return;
     }
     let Some(session_id) = app.session_runtime.session_id.clone() else {
         return;
     };
-    if app.sdk_inventory.rewind_targets_session_id.as_ref() == Some(&session_id) {
+    if !refresh && app.sdk_inventory.rewind_targets_session_id.as_ref() == Some(&session_id) {
         return;
     }
     let Some(conn) = app.session_runtime.conn.clone() else {

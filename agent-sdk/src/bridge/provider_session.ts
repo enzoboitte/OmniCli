@@ -14,8 +14,11 @@ import type {
   ProviderConfig,
   QuestionOutcome,
   ProviderStatus,
+  RewindFilesResult,
+  RewindTarget,
   SessionLaunchSettings,
   SessionUpdate,
+  SettingsResult,
   StructuredModelUsageWindow,
   ToolCall,
 } from "../types.js";
@@ -34,8 +37,8 @@ import {
   ensureCatalogStarted,
   onCatalogChange,
   PROVIDER_LABELS,
-  probeContextWindow,
   providerBackend,
+  resolveContextWindow,
   setCliProvider,
   type CatalogEntry,
   type CatalogModel,
@@ -46,6 +49,16 @@ import {
   type ResolvedEndpoint,
 } from "./provider_catalog.js";
 import { createToolCall } from "./tooling.js";
+import {
+  compactionNeeded,
+  type ContextShaping,
+  DEFAULT_CONTEXT_WINDOW,
+  describeShaping,
+  shapingFor,
+  transcriptBudget,
+  windowLabel,
+  windowOf,
+} from "./context_budget.js";
 import {
   claudeMcpServers,
   claudeSkillDirectories,
@@ -59,12 +72,15 @@ import {
   hasStoredTurns,
   loadClaudeModels,
   readStoredTurns,
+  rewriteStoredTurns,
   saveClaudeModels,
   setPendingRestore,
+  storedTurnId,
   storedTurnUpdate,
   takePendingRestore,
   type StoredTurn,
 } from "./provider_history.js";
+import { checkpointStore } from "./provider_checkpoints.js";
 import { closeAllSessions, createSession } from "./session_lifecycle.js";
 import { handleInteractionCommand } from "./command_interactions.js";
 import {
@@ -79,8 +95,10 @@ import {
 } from "./permission_policy.js";
 import { asRecordOrNull } from "./shared.js";
 import { AgentRun, gitDiff, type AgentRunHost } from "./orchestrator.js";
-import { readMaxParallelAgents } from "./agent_settings.js";
-import { jsonValue, providerToolCall, providerToolCallUpdate, toolKind } from "./provider_tool_events.js";
+import { onMaxParallelAgentsChange, readMaxParallelAgents } from "./agent_settings.js";
+import { clearAgentRun, describeSavedRun, loadAgentRun, saveAgentRun, type SavedAgentRun } from "./agent_run_store.js";
+import { inspectSettings, mutateSetting } from "./settings_service.js";
+import { jsonValue, providerToolCall, providerToolCallUpdate } from "./provider_tool_events.js";
 
 interface ProviderRuntimeEvent {
   type: string;
@@ -88,7 +106,7 @@ interface ProviderRuntimeEvent {
 }
 
 interface QueuedPrompt {
-  kind: "prompt" | "agent" | "compact" | "context";
+  kind: "prompt" | "agent" | "agent_resume" | "agent_discard" | "compact" | "context";
   messageUuid: string;
   prompt: string;
   /** Agent mode: the earlier turns, kept apart from the request the orchestrator plans. */
@@ -144,8 +162,12 @@ interface LogicalSession {
   userPermissions: Set<string>;
   queue: QueuedPrompt[];
   activeMessageUuid?: string;
+  /** The prompt whose file checkpoint is being saved: a cancel ends it before it reaches the model. */
+  startingMessageUuid?: string;
   turnError?: string;
   contextPercentage?: number;
+  /** The context window of the provider model answering, which `contextPercentage` measures against. */
+  contextWindow?: number;
   /** The provider runtime's last report of the context window in use. */
   contextUsage?: ContextUsage;
   /** Tokens the provider's API billed for the last request. */
@@ -391,23 +413,37 @@ async function startProviderSession(
     ...(requestId ? { requestId } : {}),
     fields: { provider: preset ? preset.provider : (config as ProviderConfig).kind, model: model.id },
   });
+  announceProviderSession(session, model, replacing, historyUpdates, requestId);
+  return true;
+}
+
+/** Tell the app about a provider session that opened or replaced the previous one. */
+function announceProviderSession(
+  session: LogicalSession,
+  model: CatalogModel,
+  replacing: boolean,
+  historyUpdates: SessionUpdate[],
+  requestId: string | undefined,
+  restoredInput?: string,
+): void {
   writeEvent(
     {
       event: replacing ? "session_replaced" : "connected",
       session_id: session.sessionId,
-      cwd,
+      cwd: session.cwd,
       current_model: currentModelFor(model),
       available_models: availableModels(session),
       mode: providerModeState(session.modeId),
       fast_mode_state: "off",
       ...(historyUpdates.length > 0 ? { history_updates: historyUpdates } : {}),
+      ...(replacing && restoredInput !== undefined ? { restored_input: restoredInput } : {}),
     },
     requestId,
   );
   emitSessionUpdate(session.sessionId, { type: "providers_update", providers: providerStatuses(session) });
-  emitSessionUpdate(session.sessionId, { type: "available_commands_update", commands: providerCommands(cwd), source: "supportedCommands", generation: 1 });
+  emitSessionUpdate(session.sessionId, { type: "available_commands_update", commands: providerCommands(session.cwd), source: "supportedCommands", generation: 1 });
   emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: session.executionMode });
-  return true;
+  void announceSavedAgentRun(session);
 }
 
 function failProviderStart(config: ProviderConfig, message: string, requestId: string | undefined): void {
@@ -548,10 +584,14 @@ function copilotFor(session: LogicalSession, model: CatalogModel): ResolvedEndpo
   return (connected.find((candidate) => !candidate.endpoint.token) ?? connected[0])?.endpoint;
 }
 
-function groupKey(copilot: ResolvedEndpoint | undefined, byok: CatalogEntry[]): string {
+/**
+ * What an SDK session is opened with: a session serves another model only when the key is the same.
+ * The runtime learns each model's window and the shaping of its prompt when the session opens.
+ */
+function groupKey(copilot: ResolvedEndpoint | undefined, byok: CatalogEntry[], shaping: ContextShaping): string {
   return [
-    copilot?.name ?? "-",
-    ...byok.map((entry) => `${entry.endpoint.name}:${entry.endpoint.baseUrl ?? ""}:${entry.models.map((model) => model.sdkId).join(",")}`),
+    `${copilot?.name ?? "-"}:${shaping.tier}`,
+    ...byok.map((entry) => `${entry.endpoint.name}:${entry.endpoint.baseUrl ?? ""}:${entry.models.map((model) => `${model.sdkId}@${model.contextWindow ?? ""}`).join(",")}`),
   ].join("|");
 }
 
@@ -562,9 +602,10 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   if (catalogEntry(model.provider)?.endpoint.kind !== "github-copilot" && !byok.some((entry) => entry.endpoint.name === model.provider)) {
     throw new Error(`${model.provider} is not connected`);
   }
-  const key = groupKey(copilot, byok);
+  const shaping = shapingFor(await resolveContextWindow(model));
+  const key = groupKey(copilot, byok, shaping);
   const handle = await providerBackend().openSession({
-    ...sessionOptions(session, model, copilot, byok),
+    ...sessionOptions(session, model, copilot, byok, shaping),
     onPermission: (request) => settleProviderPermission(session, request),
     onUserInput: (request) => askUser(session, request),
   });
@@ -575,6 +616,10 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   });
   session.group = group;
   session.providerModel = model.id;
+  session.contextWindow = shaping.window;
+  // A fresh runtime holds only the bounded excerpt of the conversation: its usage is measured anew.
+  session.contextUsage = undefined;
+  session.contextPercentage = undefined;
   session.lastRequestTokens = undefined;
 }
 
@@ -583,6 +628,7 @@ function sessionOptions(
   model: CatalogModel,
   copilot: ResolvedEndpoint | undefined,
   byok: CatalogEntry[],
+  shaping: ContextShaping,
 ) {
   const effort = session.effort && model.supported_effort_levels.includes(session.effort) ? session.effort : undefined;
   return {
@@ -590,24 +636,69 @@ function sessionOptions(
     byok: byok.map((entry) => ({ endpoint: entry.endpoint, models: entry.models })),
     model: model.sdkId,
     cwd: session.cwd,
-    skillDirectories: claudeSkillDirectories(session.cwd),
+    skillDirectories: claudeSkillDirectories(session.cwd, shaping.projectSkillsOnly),
     mcpServers: claudeMcpServers(session.cwd),
     ...(effort ? { reasoningEffort: effort } : {}),
+    shaping,
   };
 }
 
 /** Point the session at a provider model, reusing its SDK session when it can serve the model. */
 async function switchToProviderModel(session: LogicalSession, model: CatalogModel): Promise<void> {
   if (session.activeMessageUuid) throw new Error("wait for the current turn to finish");
+  const previous = session.group ? session.contextWindow : undefined;
+  const shaping = shapingFor(await resolveContextWindow(model));
   const group = session.group;
-  if (group && group.key === groupKey(copilotFor(session, model), byokEntries())) {
+  const sameGroup = group !== undefined && group.key === groupKey(copilotFor(session, model), byokEntries(), shaping);
+  // The runtime compacts on the model it runs: a conversation too large for the next one shrinks first.
+  const fits = !sameGroup || previous === undefined
+    || !compactionNeeded(session.contextUsage?.currentTokens, previous, shaping.window)
+    || await compactForSwitch(session, group, shaping.window);
+  if (sameGroup && fits) {
     const effort = session.effort && model.supported_effort_levels.includes(session.effort) ? session.effort : undefined;
     await group.handle.setModel(model.sdkId, effort ? { reasoningEffort: effort } : undefined);
     session.providerModel = model.id;
+    session.contextWindow = shaping.window;
     session.lastRequestTokens = undefined;
-    return;
+    updateContextPercentage(session);
+  } else {
+    await openGroup(session, model);
   }
-  await openGroup(session, model);
+  announceContextWindow(session, previous, shaping);
+}
+
+/** Compact before moving to a smaller window; false when the conversation still does not fit it. */
+async function compactForSwitch(session: LogicalSession, group: ProviderGroup, window: number): Promise<boolean> {
+  const result = await runCompaction(session, group, { trigger: "model_switch", tokenLimit: window });
+  if (!result) return false;
+  const usage = session.contextUsage;
+  if (usage) usage.currentTokens = Math.max(0, usage.currentTokens - result.tokensRemoved);
+  emitSessionUpdate(session.sessionId, {
+    type: "system_notice_update",
+    severity: "info",
+    message: `Conversation compacted to fit the ${windowLabel(window)}-token context of the next model (${windowLabel(result.tokensRemoved)} tokens freed).`,
+  });
+  return (usage?.currentTokens ?? 0) <= window;
+}
+
+/** Tell the app the window the status bar measures against, and what changed with its size. */
+function announceContextWindow(session: LogicalSession, previous: number | undefined, shaping: ContextShaping): void {
+  if (previous !== undefined && previous !== shaping.window) {
+    const tierChanged = shapingFor(previous).tier !== shaping.tier;
+    emitSessionUpdate(session.sessionId, {
+      type: "system_notice_update",
+      severity: "info",
+      message: `Context window: ${windowLabel(previous)} → ${windowLabel(shaping.window)} tokens${tierChanged ? `; ${describeShaping(shaping)}` : ""}.`,
+    });
+  }
+  writeEvent({ event: "context_usage", session_id: session.sessionId, ...contextUsageFields(session) });
+}
+
+function contextUsageFields(session: LogicalSession): { percentage?: number; window_tokens?: number } {
+  return {
+    ...(session.contextPercentage !== undefined ? { percentage: session.contextPercentage } : {}),
+    ...(session.backend === "provider" && session.contextWindow !== undefined ? { window_tokens: session.contextWindow } : {}),
+  };
 }
 
 // --- Command routing ------------------------------------------------------------------------
@@ -715,7 +806,10 @@ async function cancelProviderTurn(session: LogicalSession, requestId: string | u
     session.pendingQuestions.delete(toolCallId);
     pending.resolve({ outcome: "cancelled" });
   }
-  if (session.agentRun) {
+  if (session.startingMessageUuid && session.startingMessageUuid === session.activeMessageUuid) {
+    session.startingMessageUuid = undefined;
+    finishTurn(session, true);
+  } else if (session.agentRun) {
     try {
       await session.agentRun.cancel();
     } catch (error) {
@@ -785,7 +879,7 @@ async function handleProviderOnlyCommand(
       writeEvent({ event: "status_snapshot", session_id: sessionId, account: accountFor(currentEntry(session)) }, requestId);
       return;
     case "get_context_usage":
-      writeEvent({ event: "context_usage", session_id: sessionId, ...(session.contextPercentage !== undefined ? { percentage: session.contextPercentage } : {}) }, requestId);
+      writeEvent({ event: "context_usage", session_id: sessionId, ...contextUsageFields(session) }, requestId);
       return;
     case "get_usage":
       await reportUsage(session, label, requestId);
@@ -794,15 +888,27 @@ async function handleProviderOnlyCommand(
       writeEvent({ event: "subagents_listed", session_id: sessionId, agent_ids: [] }, requestId);
       return;
     case "get_rewind_targets":
-      writeEvent({ event: "rewind_targets", session_id: sessionId, targets: [] }, requestId);
+      writeEvent({ event: "rewind_targets", session_id: sessionId, targets: rewindTargets(sessionId) }, requestId);
+      return;
+    case "rewind":
+      await rewindProviderSession(session, command, requestId);
       return;
     case "export_session_history":
       exportTranscript(session, requestId);
       return;
     case "inspect_settings":
-    case "mutate_setting":
-      writeEvent({ event: "settings_result", session_id: sessionId, result: { persistence: "not_requested", application: "blocked", error: `Settings are managed by Claude sessions, not ${label}.` } }, requestId);
+    case "mutate_setting": {
+      let result: SettingsResult;
+      try {
+        result = command.command === "inspect_settings"
+          ? { persistence: "not_requested", application: "blocked", snapshot: await inspectSettings(session.cwd, availableModels(session), [], command.app_settings_path) }
+          : await mutateSetting(session.cwd, command.mutation, availableModels(session), [], command.app_settings_path);
+      } catch {
+        result = { persistence: "not_requested", application: "blocked", error: "Cannot inspect settings for this session." };
+      }
+      writeEvent({ event: "settings_result", session_id: sessionId, result }, requestId);
       return;
+    }
     case "mcp_status":
       writeEvent({ event: "mcp_snapshot", session_id: sessionId, servers: await mcpServers(session), auth_capabilities: { authenticate: false, clear_auth: false, submit_oauth_callback_url: false } }, requestId);
       return;
@@ -846,8 +952,8 @@ function takeContext(session: LogicalSession, origin: string): string | undefine
   session.seen.set(origin, session.transcript.length);
   if (unseen.length === 0) return undefined;
   const lines: string[] = [];
-  let budget = agent ? AGENT_CONTEXT_CHAR_LIMIT : CONTEXT_CHAR_LIMIT;
-  const entryLimit = agent ? AGENT_CONTEXT_CHAR_LIMIT / 3 : ENTRY_CHAR_LIMIT;
+  let budget = transcriptBudget(session.contextWindow ?? DEFAULT_CONTEXT_WINDOW, agent ? AGENT_CONTEXT_CHAR_LIMIT : CONTEXT_CHAR_LIMIT);
+  const entryLimit = Math.min(agent ? AGENT_CONTEXT_CHAR_LIMIT / 3 : ENTRY_CHAR_LIMIT, Math.round(budget / 3));
   for (let index = unseen.length - 1; index >= 0 && budget > 0; index -= 1) {
     const entry = unseen[index] as TranscriptEntry;
     const text = entry.text.length > entryLimit ? `${entry.text.slice(0, entryLimit)}\n[...]` : entry.text;
@@ -864,19 +970,22 @@ function takeContext(session: LogicalSession, origin: string): string | undefine
   ].join("\n");
 }
 
-function recordUserPrompt(session: LogicalSession, text: string, shown = text): void {
+function recordUserPrompt(session: LogicalSession, text: string, shown = text, messageUuid?: string): void {
   const origin = currentOrigin(session);
   session.turnOrigin = origin;
   if (!text.trim()) return;
   session.transcript.push({ role: "user", text, origin, model: currentModelId(session) });
   session.seen.set(origin, session.transcript.length);
-  if (origin !== CLAUDE_ORIGIN) storeTurn(session, "user", shown);
-}
-
-/** Save a provider turn: the Claude session file never holds it. */
-function storeTurn(session: LogicalSession, role: "user" | "assistant", text: string): void {
-  if (!text.trim()) return;
-  appendStoredTurn(session.sessionId, { role, text, model: currentModelId(session), ts: Date.now(), cwd: session.cwd });
+  if (origin !== CLAUDE_ORIGIN && shown.trim()) {
+    appendStoredTurn(session.sessionId, {
+      role: "user",
+      ...(messageUuid ? { id: messageUuid } : {}),
+      text: shown,
+      model: currentModelId(session),
+      ts: Date.now(),
+      cwd: session.cwd,
+    });
+  }
 }
 
 /** Keep the reply in order: text runs and the tool calls between them. */
@@ -1088,7 +1197,7 @@ function accountFor(entry: CatalogEntry | undefined): AccountInfo {
     return {
       ...(endpoint.account ? { email: endpoint.account } : {}),
       subscription_type: "GitHub Copilot",
-      token_source: endpoint.token ? "keychain / gh auth / environment" : "Copilot CLI login",
+      token_source: endpoint.token ? "saved token / gh auth / environment" : "Copilot CLI login",
       api_provider: "github-copilot",
     };
   }
@@ -1099,7 +1208,7 @@ function accountFor(entry: CatalogEntry | undefined): AccountInfo {
     host = undefined;
   }
   return {
-    api_key_source: endpoint.apiKey ? "keychain / environment" : "none",
+    api_key_source: endpoint.apiKey ? "saved key / environment" : "none",
     api_provider: endpoint.kind,
     ...(host ? { organization: host } : {}),
   };
@@ -1132,8 +1241,9 @@ function enqueuePrompt(
   if (slash) {
     const name = (slash[1] as string).toLowerCase();
     const args = (slash[2] ?? "").trim();
-    if (name === "compact" || name === "context") {
-      session.queue.push({ kind: name, messageUuid: command.message_uuid, prompt: args, attachments: [] });
+    if (name === "compact" || name === "context" || name === "agent-resume" || name === "agent-discard") {
+      const kind = name === "agent-resume" ? "agent_resume" : name === "agent-discard" ? "agent_discard" : name;
+      session.queue.push({ kind, messageUuid: command.message_uuid, prompt: args, attachments: [] });
       writeEvent({ event: "user_message_queued", session_id: session.sessionId, message_uuid: command.message_uuid }, requestId);
       dispatchNextPrompt(session);
       return true;
@@ -1155,7 +1265,7 @@ function enqueuePrompt(
   const origin = currentOrigin(session);
   if (origin === AGENT_ORIGIN && attachments.length > 0) return reject("agent mode does not take images; switch to /mode classic to send them.");
   const context = takeContext(session, origin);
-  recordUserPrompt(session, userText, typedText);
+  recordUserPrompt(session, userText, typedText, command.message_uuid);
   if (origin === AGENT_ORIGIN) {
     session.queue.push({ kind: "agent", messageUuid: command.message_uuid, prompt: userText, ...(context ? { context } : {}), attachments });
   } else {
@@ -1182,6 +1292,10 @@ function dispatchNextPrompt(session: LogicalSession): void {
     void reportContext(session);
     return;
   }
+  if (next.kind === "agent_discard") {
+    void discardSavedAgentRun(session);
+    return;
+  }
   if (!group) {
     session.turnError = "no provider model is selected";
     finishTurn(session, false);
@@ -1191,17 +1305,30 @@ function dispatchNextPrompt(session: LogicalSession): void {
     void compactProviderSession(session, group, next.prompt);
     return;
   }
-  if (next.kind === "agent") {
-    void runAgentPrompt(session, next);
+  void startPrompt(session, group, next);
+}
+
+/** Save the files for `/rewind`, then answer the prompt unless it was cancelled meanwhile. */
+async function startPrompt(session: LogicalSession, group: ProviderGroup, next: QueuedPrompt): Promise<void> {
+  const saving = checkpointStore().save(session.sessionId, session.cwd, next.messageUuid);
+  if (saving) {
+    session.startingMessageUuid = next.messageUuid;
+    await saving;
+    if (session.startingMessageUuid !== next.messageUuid) return;
+    session.startingMessageUuid = undefined;
+  }
+  if (session.activeMessageUuid !== next.messageUuid || session.group !== group) return;
+  if (next.kind === "agent" || next.kind === "agent_resume") {
+    await runAgentPrompt(session, next);
     return;
   }
-  group.handle
-    .send({ prompt: next.prompt, ...(next.attachments.length > 0 ? { attachments: next.attachments } : {}) })
-    .catch((error: unknown) => {
-      if (session.activeMessageUuid !== next.messageUuid) return;
-      session.turnError = errorMessage(error);
-      finishTurn(session, false);
-    });
+  try {
+    await group.handle.send({ prompt: next.prompt, ...(next.attachments.length > 0 ? { attachments: next.attachments } : {}) });
+  } catch (error) {
+    if (session.activeMessageUuid !== next.messageUuid) return;
+    session.turnError = errorMessage(error);
+    finishTurn(session, false);
+  }
 }
 
 /** Answer a prompt in agent mode: orchestrator, isolated workers, then a tool-less summary. */
@@ -1212,19 +1339,68 @@ async function runAgentPrompt(session: LogicalSession, next: QueuedPrompt): Prom
     finishTurn(session, false);
     return;
   }
-  const run = new AgentRun(agentHost(session, model), next.prompt, next.context);
+  let run: AgentRun;
+  if (next.kind === "agent_resume") {
+    const saved = await loadAgentRun(session.cwd);
+    if (session.activeMessageUuid !== next.messageUuid) return;
+    if (!saved) {
+      session.turnError = "no interrupted agent run to resume in this project";
+      finishTurn(session, false);
+      return;
+    }
+    if (session.executionMode !== "agent") {
+      session.executionMode = "agent";
+      emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: "agent" });
+    }
+    run = new AgentRun(agentHost(session, model), saved.request, saved.context, saved);
+  } else {
+    run = new AgentRun(agentHost(session, model), next.prompt, next.context);
+  }
   session.agentRun = run;
-  const outcome = await run.run();
+  // A /config change of the worker count reaches the running plan at once.
+  const unsubscribe = onMaxParallelAgentsChange(() => {
+    void readMaxParallelAgents(session.cwd).then((limit) => run.setMaxParallel(limit));
+  });
+  let outcome: Awaited<ReturnType<AgentRun["run"]>>;
+  try {
+    outcome = await run.run();
+  } finally {
+    unsubscribe();
+  }
   if (session.agentRun === run) session.agentRun = undefined;
   if (session.activeMessageUuid !== next.messageUuid) return;
   if (outcome.error) session.turnError = `agent mode: ${outcome.error}`;
   finishTurn(session, outcome.cancelled);
 }
 
+/** `/agent-discard`: forget the interrupted agent run of the project. */
+async function discardSavedAgentRun(session: LogicalSession): Promise<void> {
+  const messageUuid = session.activeMessageUuid;
+  const saved = await loadAgentRun(session.cwd);
+  if (saved) await clearAgentRun(session.cwd);
+  if (session.activeMessageUuid !== messageUuid) return;
+  session.discardReply = true;
+  startResponse(session);
+  emitText(session, saved ? `Discarded the interrupted agent run (${describeSavedRun(saved)}).` : "There is no interrupted agent run in this project.");
+  finishTurn(session, false);
+}
+
+/** Tell the user an agent run of the project was interrupted and how to continue it. */
+async function announceSavedAgentRun(session: LogicalSession): Promise<void> {
+  const saved = await loadAgentRun(session.cwd);
+  if (!saved || session.closing) return;
+  const how = saved.state === "running" ? "OmniCli stopped during" : "An interruption stopped";
+  emitSessionUpdate(session.sessionId, {
+    type: "system_notice_update",
+    severity: "warning",
+    message: `${how} an agent run in this project: ${describeSavedRun(saved)}. Type /agent-resume to continue it where it stopped, /agent-discard to drop it, or send a new prompt in agent mode to start over.`,
+  });
+}
+
 function agentHost(session: LogicalSession, model: CatalogModel): AgentRunHost {
   return {
     open: (spec) => providerBackend().openSession({
-      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries(), shapingFor(windowOf(model))),
       onPermission: spec.onPermission,
       tools: spec.tools,
       ...(spec.availableTools ? { availableTools: spec.availableTools } : {}),
@@ -1244,47 +1420,77 @@ function agentHost(session: LogicalSession, model: CatalogModel): AgentRunHost {
     },
     diff: (paths) => gitDiff(session.cwd, paths),
     maxParallel: () => readMaxParallelAgents(session.cwd),
+    contextWindow: () => resolveContextWindow(model),
+    // Agent sessions are not the logical session's: the status bar shows the run's fullest one.
+    contextUsage: (percent) => {
+      session.contextPercentage = percent;
+    },
+    persist: (state) => {
+      const saved: SavedAgentRun | undefined = state && {
+        version: 1,
+        cwd: session.cwd,
+        session_id: session.sessionId,
+        request: state.request,
+        ...(state.context ? { context: state.context } : {}),
+        state: state.state,
+        saved_at: Date.now(),
+        tasks: state.tasks,
+        briefs: state.briefs,
+      };
+      void (saved ? saveAgentRun(saved) : clearAgentRun(session.cwd));
+    },
   };
 }
 
 async function compactProviderSession(session: LogicalSession, group: ProviderGroup, instructions: string): Promise<void> {
+  await runCompaction(session, group, { trigger: "manual", ...(instructions ? { customInstructions: instructions } : {}) });
+  if (session.group === group) finishTurn(session, false);
+}
+
+/** Compact the runtime's history, reporting it as the app's compaction; undefined when it failed. */
+async function runCompaction(
+  session: LogicalSession,
+  group: ProviderGroup,
+  params: { trigger: "manual" | "model_switch"; customInstructions?: string; tokenLimit?: number },
+): Promise<{ tokensRemoved: number } | undefined> {
   const id = session.sessionId;
   const compact = group.handle.rpc?.history?.compact;
   emitSessionUpdate(id, { type: "compaction_update", phase: "started" });
   const started = Date.now();
   try {
     if (!compact) throw new Error("this provider runtime cannot compact its history");
-    const result = await compact({ trigger: "manual", ...(instructions ? { customInstructions: instructions } : {}) });
+    const result = await compact(params);
     if (!result.success) throw new Error("the conversation could not be compacted");
     emitSessionUpdate(id, {
       type: "compaction_update",
       phase: "boundary",
-      trigger: "manual",
+      trigger: params.trigger === "manual" ? "manual" : "auto",
       pre_tokens: result.tokensRemoved,
       duration_ms: Date.now() - started,
     });
     emitSessionUpdate(id, { type: "compaction_update", phase: "finished", result: "success" });
     session.seen.set(group.key, session.transcript.length);
+    return { tokensRemoved: result.tokensRemoved };
   } catch (error) {
     emitSessionUpdate(id, { type: "compaction_update", phase: "finished", result: "failed", error_code: "unknown", error: errorMessage(error) });
+    return undefined;
   }
-  if (session.group === group) finishTurn(session, false);
 }
+
+const CONTEXT_SOURCES = {
+  configured: "set in providers.json",
+  provider: "reported by the provider's API",
+  server: "reported by the server",
+  default: "OmniCli's default: the provider does not report it (set context_window in providers.json)",
+} as const;
 
 /** `/context` of a provider model: its usage against the window the provider's API reports. */
 async function reportContext(session: LogicalSession): Promise<void> {
   const messageUuid = session.activeMessageUuid;
   const model = catalogModel(session.providerModel ?? "");
   const entry = currentEntry(session);
-  let window = model?.contextWindow;
-  let source = window ? "reported by the provider's API" : undefined;
-  if (!window && model && entry) {
-    window = await probeContextWindow(entry.endpoint, model.id.slice(model.provider.length + 1));
-    if (window) {
-      model.contextWindow = window;
-      source = "reported by the server";
-    }
-  }
+  let window = model ? await resolveContextWindow(model) : undefined;
+  const source = model?.contextSource ? CONTEXT_SOURCES[model.contextSource] : undefined;
   let usage = session.contextUsage;
   try {
     const info = (await session.group?.handle.rpc?.metadata?.contextInfo?.({
@@ -1306,13 +1512,14 @@ async function reportContext(session: LogicalSession): Promise<void> {
   } catch {
     // The last usage report stands in for the measurement.
   }
+  let reported: string | undefined = source;
   if (!window && usage && usage.tokenLimit > 0) {
     window = usage.tokenLimit;
-    source = "assumed by the runtime: the provider's API does not expose it";
+    reported = "assumed by the runtime";
   }
   if (session.activeMessageUuid !== messageUuid) return;
   session.discardReply = true;
-  emitText(session, contextReport(session, model, entry, window, source, usage, session.lastRequestTokens));
+  emitText(session, contextReport(session, model, entry, window, reported, usage, session.lastRequestTokens));
   finishTurn(session, false);
 }
 
@@ -1327,7 +1534,7 @@ function serverAddedTokens(usage: ContextUsage | undefined, billed: { input: num
 function updateContextPercentage(session: LogicalSession): void {
   const usage = session.contextUsage;
   if (!usage) return;
-  const window = catalogModel(session.providerModel ?? "")?.contextWindow ?? usage.tokenLimit;
+  const window = session.contextWindow ?? usage.tokenLimit;
   const used = usage.currentTokens + serverAddedTokens(usage, session.lastRequestTokens);
   if (window > 0) session.contextPercentage = Math.min(100, Math.round((used / window) * 100));
 }
@@ -1403,7 +1610,7 @@ function finishTurn(session: LogicalSession, aborted: boolean): void {
   if (session.closing) return;
   const queued = session.queue.length;
   if (session.turnError && !aborted) {
-    writeEvent({ event: "turn_error", session_id: session.sessionId, message: session.turnError, queued_turn_count: queued, error_kind: "other" });
+    writeEvent({ event: "turn_error", session_id: session.sessionId, message: session.turnError, queued_turn_count: queued, error_kind: "other", recoverable: true });
   } else {
     writeEvent({ event: "turn_complete", session_id: session.sessionId, queued_turn_count: queued, ...(aborted ? { terminal_reason: "aborted_streaming" as const } : {}) });
   }
@@ -1618,6 +1825,77 @@ async function reportUsage(session: LogicalSession, label: string, requestId: st
   }, requestId);
 }
 
+// --- Rewind ---------------------------------------------------------------------------------
+
+/** The saved prompts of a provider session, most recent first. */
+function rewindTargets(sessionId: string): RewindTarget[] {
+  const targets: RewindTarget[] = [];
+  readStoredTurns(sessionId).forEach((turn, index) => {
+    const firstText = turn.text.replace(/\s+/g, " ").trim();
+    if (turn.role !== "user" || !firstText) return;
+    targets.push({ uuid: storedTurnId(turn, index), first_text: firstText, input_text: turn.text, index });
+  });
+  return targets.reverse();
+}
+
+/**
+ * Go back to a saved prompt: the files first when asked, then the conversation, which a fresh
+ * runtime continues from the turns before it. The prompt goes back into the input.
+ */
+async function rewindProviderSession(
+  session: LogicalSession,
+  command: Extract<BridgeCommand, { command: "rewind" }>,
+  requestId: string | undefined,
+): Promise<void> {
+  const sessionId = session.sessionId;
+  const mode = command.restore_mode;
+  if (session.activeMessageUuid || session.queue.length > 0) {
+    slashError(sessionId, "failed to rewind: wait for the current turn to finish", requestId);
+    return;
+  }
+  const turns = readStoredTurns(sessionId);
+  const index = turns.findIndex((turn, at) => turn.role === "user" && storedTurnId(turn, at) === command.target_user_message_id);
+  const target = turns[index];
+  const model = catalogModel(session.providerModel ?? "");
+  if (!target) {
+    slashError(sessionId, `failed to rewind: unknown rewind target: ${command.target_user_message_id}`, requestId);
+    return;
+  }
+  if (!model && mode !== "code") {
+    slashError(sessionId, "failed to rewind: no provider model is selected", requestId);
+    return;
+  }
+  let fileResult: RewindFilesResult | undefined;
+  if (mode !== "conversation") {
+    fileResult = await checkpointStore().restore(sessionId, session.cwd, storedTurnId(target, index));
+    if (!fileResult.can_rewind) {
+      slashError(sessionId, `failed to restore files: ${fileResult.error ?? "no checkpoint"}`, requestId);
+      return;
+    }
+  }
+  if (mode !== "code" && model) {
+    try {
+      // A fresh runtime forgets the later turns; the kept ones reach it as context.
+      await openGroup(session, model);
+    } catch (error) {
+      const message = `the conversation could not be rewound: ${errorMessage(error)}`;
+      if (fileResult) writeEvent({ event: "rewind_result", session_id: sessionId, restore_mode: mode, status: "partial_failure", file_result: fileResult, message: `Files were restored, but ${message}` }, requestId);
+      else slashError(sessionId, `failed to rewind: ${message}`, requestId);
+      return;
+    }
+    const kept = turns.slice(0, index);
+    rewriteStoredTurns(sessionId, kept);
+    const historyUpdates = kept.map(storedTurnUpdate);
+    session.transcript = [];
+    session.seen = new Map();
+    seedTranscript(session, historyUpdates, kept);
+    announceProviderSession(session, model, true, historyUpdates, requestId, target.text);
+  }
+  if (fileResult || mode === "code") {
+    writeEvent({ event: "rewind_result", session_id: sessionId, restore_mode: mode, status: "success", ...(fileResult ? { file_result: fileResult } : {}) }, requestId);
+  }
+}
+
 function exportTranscript(session: LogicalSession, requestId: string | undefined): void {
   const updates: SessionUpdate[] = session.transcript.map((entry) => entry.role === "user"
     ? { type: "user_message_chunk", content: { type: "text", text: entry.text } }
@@ -1655,7 +1933,7 @@ async function answerSideQuestion(session: LogicalSession, btwId: string, questi
   let handle: ProviderSessionHandle | undefined;
   try {
     handle = await providerBackend().openSession({
-      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries(), shapingFor(windowOf(model))),
       mcpServers: {},
       skillDirectories: [],
       onPermission: () => Promise.resolve({ kind: "reject", feedback: "Side questions cannot use tools." }),
@@ -1771,7 +2049,7 @@ async function reviewAction(session: LogicalSession, toolCall: ToolCall): Promis
   let handle: ProviderSessionHandle | undefined;
   try {
     handle = await providerBackend().openSession({
-      ...sessionOptions(session, model, copilotFor(session, model), byokEntries()),
+      ...sessionOptions(session, model, copilotFor(session, model), byokEntries(), shapingFor(windowOf(model))),
       mcpServers: {},
       skillDirectories: [],
       onPermission: () => Promise.resolve({ kind: "reject", feedback: "The reviewer cannot use tools." }),

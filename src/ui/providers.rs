@@ -347,7 +347,7 @@ fn confirm_lines(form: &ProviderForm, selected: usize) -> (Vec<Line<'static>>, u
     let name = form.editing.clone().unwrap_or_default();
     let lines = vec![
         section(&format!("Remove the account {name}?")),
-        Line::from(Span::styled("Its key is deleted from the OS keychain.", dim())),
+        Line::from(Span::styled("Its saved key is deleted too.", dim())),
         Line::default(),
         selection_line(
             Line::from(Span::styled("Yes, remove it", Style::default().fg(theme::STATUS_ERROR))),

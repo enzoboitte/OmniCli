@@ -182,8 +182,13 @@ pub(crate) fn request_status_snapshot_refresh(app: &mut App) {
     }
 }
 
-pub(crate) fn apply_context_usage_snapshot(app: &mut App, percentage: Option<u8>) {
+pub(crate) fn apply_context_usage_snapshot(
+    app: &mut App,
+    percentage: Option<u8>,
+    window_tokens: Option<u64>,
+) {
     app.session_runtime.session_usage.context_usage_percent = percentage;
+    app.session_runtime.session_usage.context_window_tokens = window_tokens;
     app.session_runtime.session_usage.context_usage_in_flight = false;
     let refresh_pending =
         std::mem::take(&mut app.session_runtime.session_usage.context_usage_refresh_pending);
@@ -356,6 +361,7 @@ mod tests {
             crate::agent::events::ClientEvent::ContextUsageReceived {
                 session_id: session.into(),
                 percentage,
+                window_tokens: None,
             },
         );
     }

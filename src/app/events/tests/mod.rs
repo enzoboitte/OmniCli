@@ -1568,6 +1568,7 @@ fn classified_turn_error_plan_limit_uses_guidance_without_text_matching() {
             queued_turn_count: None,
             api_error_status: None,
             terminal_reason: None,
+            recoverable: false,
         },
     );
 
@@ -1597,6 +1598,7 @@ fn classified_turn_error_auth_required_sets_exit_error_and_quits() {
             queued_turn_count: None,
             api_error_status: None,
             terminal_reason: None,
+            recoverable: false,
         },
     );
 
@@ -1618,6 +1620,7 @@ fn classified_turn_error_model_unavailable_suggests_model_switch() {
             queued_turn_count: None,
             api_error_status: Some(404),
             terminal_reason: None,
+            recoverable: false,
         },
     );
 
@@ -1642,6 +1645,7 @@ fn classified_turn_error_account_access_does_not_quit_for_login() {
             queued_turn_count: None,
             api_error_status: Some(403),
             terminal_reason: None,
+            recoverable: false,
         },
     );
 
@@ -1666,6 +1670,7 @@ fn classified_turn_error_transient_service_suggests_retry() {
             queued_turn_count: None,
             api_error_status: Some(529),
             terminal_reason: None,
+            recoverable: false,
         },
     );
 
@@ -2107,6 +2112,7 @@ fn plan_limit_failure_preserves_the_warning_and_reports_its_own_error() {
             queued_turn_count: None,
             api_error_status: None,
             terminal_reason: None,
+            recoverable: false,
         },
     );
 

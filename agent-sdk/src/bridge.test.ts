@@ -4002,6 +4002,8 @@ test("parsed context requests publish independent bounded percentages and the re
     { value: { percentage: Number.POSITIVE_INFINITY }, expected: undefined },
     { value: {}, expected: undefined },
     { value: { percentage: "42" }, expected: undefined },
+    { value: { percentage: 10, rawMaxTokens: 1_000_000, maxTokens: 967_000 }, expected: 10, window: 1_000_000 },
+    { value: { percentage: 10, maxTokens: 200_000 }, expected: 10, window: 200_000 },
   ];
   for (const row of rows) {
     await withCommandTargets(async (target, sibling) => {
@@ -4024,6 +4026,7 @@ test("parsed context requests publish independent bounded percentages and the re
         session_id: target.sessionId,
         request_id: "context-summary-request",
         ...(row.expected === undefined ? {} : { percentage: row.expected }),
+        ...(row.window === undefined ? {} : { window_tokens: row.window }),
       });
       assert.equal(
         events.some((event) => event.session_id === sibling.sessionId),

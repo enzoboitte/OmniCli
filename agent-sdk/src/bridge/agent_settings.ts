@@ -24,3 +24,17 @@ export async function readMaxParallelAgents(cwd: string): Promise<number> {
     return MAX_PARALLEL_AGENTS.default;
   }
 }
+
+const maxParallelListeners = new Set<() => void>();
+
+/** Call `listener` after every `/config` change of the worker count; returns the unsubscribe function. */
+export function onMaxParallelAgentsChange(listener: () => void): () => void {
+  maxParallelListeners.add(listener);
+  return () => {
+    maxParallelListeners.delete(listener);
+  };
+}
+
+export function notifyMaxParallelAgentsChange(): void {
+  for (const listener of maxParallelListeners) listener();
+}

@@ -336,6 +336,7 @@ async fn real_exit_events_remove_activity_and_temporary_thinking_and_allow_valid
                 queued_turn_count: Some(0),
                 api_error_status: None,
                 terminal_reason: None,
+                recoverable: false,
             },
             "disconnect" => ClientEvent::ConnectionFailed("EXIT_CAUSE".into()),
             _ => ClientEvent::SessionUpdate {

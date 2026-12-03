@@ -8,13 +8,16 @@
 
 use super::input_rows::fit_status_text;
 use super::theme;
+use super::tool_call::format_duration_seconds;
 use super::wrap::{display_width, pad_line_to_width, wrap_plain};
 use crate::agent::model::{
-    AgentActivitySource, AgentRunPhase, AgentRunSnapshot, AgentTask, AgentTaskStatus, ExecutionMode,
+    AgentActivitySource, AgentLiveState, AgentLiveStatus, AgentRunPhase, AgentRunSnapshot,
+    AgentTask, AgentTaskStatus, ExecutionMode,
 };
 use crate::app::{AgentInspection, App, WorkerEntry};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const LEFT_PERCENT: usize = 35;
 const SEPARATOR: &str = " │ ";
@@ -54,15 +57,16 @@ pub(crate) fn build_agent_panel_rows(app: &mut App, width: u16) -> Vec<Line<'sta
         )];
     };
     let selected = app.session_runtime.agent_selected_task.filter(|index| *index < run.tasks.len());
+    let now = now_ms();
     if width < MIN_SPLIT_WIDTH {
-        return vec![compact_row(run, width)];
+        return vec![compact_row(run, width, now)];
     }
 
     let left_width = width * LEFT_PERCENT / 100;
     let right_width = width.saturating_sub(left_width + display_width(SEPARATOR));
-    let detail = detail_column(run, selected, right_width);
+    let detail = detail_column(run, selected, right_width, now);
     let todo = todo_lines(run, selected, left_width);
-    let body_rows = (todo.len() + 2).max(detail.body.len()).clamp(MIN_BODY_ROWS, MAX_BODY_ROWS);
+    let body_rows = (todo.len() + 2).max(detail.len()).clamp(MIN_BODY_ROWS, MAX_BODY_ROWS);
     let left = todo_column(run, todo, selected, body_rows);
     let title = Line::from(Span::styled(detail.title.clone(), detail.title_style));
     let right = detail.fit(body_rows, right_width);
@@ -307,22 +311,41 @@ fn task_row(
             status_icon(task.status)
         };
     let text_style = match task.status {
-        AgentTaskStatus::Pending => dim(),
+        AgentTaskStatus::Planned | AgentTaskStatus::Pending => dim(),
         AgentTaskStatus::InProgress => Style::default().fg(Color::White),
         AgentTaskStatus::Validated => Style::default().fg(Color::Gray),
         AgentTaskStatus::Failed => Style::default().fg(theme::STATUS_ERROR),
     };
     let objective = task.objective.replace(['\r', '\n'], " ");
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!("{icon} "), icon_style),
         Span::styled(format!("{} ", task.id), text_style.add_modifier(Modifier::BOLD)),
-        Span::styled(objective, text_style),
-    ]);
+    ];
+    if let Some((label, style)) = launch_label(run, task) {
+        spans.push(Span::styled(format!("{label} "), style));
+    }
+    spans.push(Span::styled(objective, text_style));
+    let line = Line::from(spans);
     if selected {
         let highlight = Style::default().bg(theme::USER_MSG_BG).add_modifier(Modifier::BOLD);
         pad_line_to_width(clip_line(line, width), width, highlight).patch_style(highlight)
     } else {
         line
+    }
+}
+
+/// Where a task that has not started stands: still being planned, waiting for its
+/// dependencies, or ready for a free worker slot.
+fn launch_label(run: &AgentRunSnapshot, task: &AgentTask) -> Option<(&'static str, Style)> {
+    match task.status {
+        AgentTaskStatus::Planned => Some(("PLANNING", accent())),
+        AgentTaskStatus::Pending
+            if run.is_planning() || !run.unmet_dependencies(task).is_empty() =>
+        {
+            Some(("QUEUED", dim()))
+        }
+        AgentTaskStatus::Pending => Some(("READY", Style::default().fg(theme::SUBAGENT_TOKEN))),
+        AgentTaskStatus::InProgress | AgentTaskStatus::Validated | AgentTaskStatus::Failed => None,
     }
 }
 
@@ -355,6 +378,7 @@ fn running_badge(run: &AgentRunSnapshot) -> Span<'static> {
 
 const fn status_icon(status: AgentTaskStatus) -> (&'static str, Style) {
     match status {
+        AgentTaskStatus::Planned => ("◌", Style::new().fg(theme::RUST_ORANGE)),
         AgentTaskStatus::Pending => ("○", Style::new().fg(theme::DIM)),
         AgentTaskStatus::InProgress => ("◐", Style::new().fg(theme::RUST_ORANGE)),
         AgentTaskStatus::Validated => (theme::ICON_COMPLETED, Style::new().fg(VALIDATED_COLOR)),
@@ -370,12 +394,27 @@ fn progress_row(run: &AgentRunSnapshot) -> Line<'static> {
         Span::styled("█".repeat(filled), accent()),
         Span::styled("░".repeat(PROGRESS_CELLS - filled), dim()),
         Span::styled(format!(" {done}/{total} validated"), dim()),
+        Span::styled(plan_state(run), dim()),
     ])
+}
+
+fn plan_state(run: &AgentRunSnapshot) -> String {
+    if run.is_planning() {
+        " · planning".to_owned()
+    } else if run.plan_round > 0 {
+        format!(" · plan r{}", run.plan_round)
+    } else {
+        String::new()
+    }
 }
 
 fn status_row(run: &AgentRunSnapshot) -> Line<'static> {
     let running = run.active_task_ids.join(", ");
     let (text, style) = match run.phase {
+        AgentRunPhase::Planning if run.is_planning() => {
+            let drafted = run.tasks.iter().filter(|task| task.status == AgentTaskStatus::Planned);
+            (format!("Planning: {} drafted, none started", drafted.count()), accent())
+        }
         AgentRunPhase::Planning => ("Orchestrator is planning…".to_owned(), accent()),
         AgentRunPhase::Working if running.is_empty() => ("Waiting for workers…".to_owned(), dim()),
         AgentRunPhase::Working => {
@@ -401,12 +440,25 @@ fn status_row(run: &AgentRunSnapshot) -> Line<'static> {
 struct Detail {
     title: String,
     title_style: Style,
+    /// Rows always shown above the body: what the running turns are doing now.
+    pinned: Vec<Line<'static>>,
     body: Vec<Line<'static>>,
     keep_latest: bool,
 }
 
 impl Detail {
+    fn new(title: String, title_style: Style, body: Vec<Line<'static>>, keep_latest: bool) -> Self {
+        Self { title, title_style, pinned: Vec::new(), body, keep_latest }
+    }
+
+    fn len(&self) -> usize {
+        self.pinned.len() + self.body.len()
+    }
+
     fn fit(self, rows: usize, width: usize) -> Vec<Line<'static>> {
+        let mut pinned = self.pinned;
+        pinned.truncate(rows.saturating_sub(1));
+        let rows = rows - pinned.len();
         let mut body = self.body;
         if body.len() > rows {
             if self.keep_latest {
@@ -421,11 +473,17 @@ impl Detail {
             }
         }
         body.resize(rows, Line::default());
-        body
+        pinned.extend(body);
+        pinned
     }
 }
 
-fn detail_column(run: &AgentRunSnapshot, selected: Option<usize>, width: usize) -> Detail {
+fn detail_column(
+    run: &AgentRunSnapshot,
+    selected: Option<usize>,
+    width: usize,
+    now_ms: u64,
+) -> Detail {
     if let Some(task) = selected.and_then(|index| run.tasks.get(index)) {
         return report_detail(task, width);
     }
@@ -436,23 +494,23 @@ fn detail_column(run: &AgentRunSnapshot, selected: Option<usize>, width: usize) 
             } else {
                 ("Summary (incomplete)".to_owned(), Style::default().fg(theme::STATUS_WARNING))
             };
-            return Detail {
+            return Detail::new(
                 title,
-                title_style: style.add_modifier(Modifier::BOLD),
-                body: wrapped(summary, width, Style::default().fg(Color::White)),
-                keep_latest: false,
-            };
+                style.add_modifier(Modifier::BOLD),
+                wrapped(summary, width, Style::default().fg(Color::White)),
+                false,
+            );
         }
         if let Some(error) = run.error.as_deref() {
-            return Detail {
-                title: "Run stopped".to_owned(),
-                title_style: Style::default().fg(theme::STATUS_ERROR).add_modifier(Modifier::BOLD),
-                body: wrapped(error, width, Style::default().fg(theme::STATUS_ERROR)),
-                keep_latest: false,
-            };
+            return Detail::new(
+                "Run stopped".to_owned(),
+                Style::default().fg(theme::STATUS_ERROR).add_modifier(Modifier::BOLD),
+                wrapped(error, width, Style::default().fg(theme::STATUS_ERROR)),
+                false,
+            );
         }
     }
-    activity_detail(run)
+    activity_detail(run, now_ms)
 }
 
 fn report_detail(task: &AgentTask, width: usize) -> Detail {
@@ -473,12 +531,12 @@ fn report_detail(task: &AgentTask, width: usize) -> Detail {
         None => body.push(Line::from(Span::styled("No worker report yet.", dim()))),
     }
     let (icon, icon_style) = status_icon(task.status);
-    Detail {
-        title: format!("{icon} Report · {}  (↑↓ browse, past the end: live)", task.id),
-        title_style: icon_style.add_modifier(Modifier::BOLD),
+    Detail::new(
+        format!("{icon} Report · {}  (↑↓ browse, past the end: live)", task.id),
+        icon_style.add_modifier(Modifier::BOLD),
         body,
-        keep_latest: false,
-    }
+        false,
+    )
 }
 
 fn report_line_style(line: &str) -> Style {
@@ -495,8 +553,8 @@ fn report_line_style(line: &str) -> Style {
     }
 }
 
-fn activity_detail(run: &AgentRunSnapshot) -> Detail {
-    let (title, title_style) = if run.active_task_ids.is_empty() {
+fn activity_detail(run: &AgentRunSnapshot, now_ms: u64) -> Detail {
+    let (mut title, title_style) = if run.active_task_ids.is_empty() {
         ("◆ Orchestrator · live".to_owned(), accent())
     } else {
         (
@@ -504,6 +562,10 @@ fn activity_detail(run: &AgentRunSnapshot) -> Detail {
             Style::default().fg(theme::SUBAGENT_TOKEN),
         )
     };
+    let finished = run.phase.is_finished();
+    if !finished {
+        title.push_str(" · Esc stops");
+    }
     let last = run.activity.len().saturating_sub(1);
     let mut body: Vec<Line<'static>> = run
         .activity
@@ -526,10 +588,70 @@ fn activity_detail(run: &AgentRunSnapshot) -> Detail {
             Line::from(spans)
         })
         .collect();
-    if body.is_empty() {
+    let pinned: Vec<Line<'static>> = if finished {
+        Vec::new()
+    } else {
+        run.live.iter().map(|live| live_row(live, now_ms)).collect()
+    };
+    if body.is_empty() && pinned.is_empty() {
         body.push(Line::from(Span::styled("Waiting for activity…", dim())));
     }
-    Detail { title, title_style: title_style.add_modifier(Modifier::BOLD), body, keep_latest: true }
+    Detail {
+        title,
+        title_style: title_style.add_modifier(Modifier::BOLD),
+        pinned,
+        body,
+        keep_latest: true,
+    }
+}
+
+/// What one running turn does now, how long it has run, what it produced and how full its context is.
+fn live_row(live: &AgentLiveStatus, now_ms: u64) -> Line<'static> {
+    let style =
+        if live.task_id.is_some() { Style::default().fg(theme::SUBAGENT_TOKEN) } else { accent() };
+    let who = live.task_id.as_deref().unwrap_or("orchestrator");
+    let state = match live.state {
+        AgentLiveState::Waiting => "waiting for the model",
+        AgentLiveState::Thinking => "thinking",
+        AgentLiveState::Writing => "writing",
+        AgentLiveState::Tool => live.detail.as_deref().unwrap_or("running a tool"),
+    };
+    let elapsed = now_ms.saturating_sub(live.started_at_ms) / 1000;
+    let mut spans = vec![
+        Span::styled("● ", style),
+        Span::styled(format!("{who} "), style.add_modifier(Modifier::BOLD)),
+        Span::styled(state.replace(['\r', '\n'], " "), Style::default().fg(Color::White)),
+        Span::styled(
+            format!(" · {}", format_duration_seconds(i64::try_from(elapsed).unwrap_or(i64::MAX))),
+            dim(),
+        ),
+    ];
+    if live.output_chars > 0 {
+        spans.push(Span::styled(format!(" · {} chars", compact_count(live.output_chars)), dim()));
+    }
+    if let Some(percent) = live.context_percent {
+        let color = match percent {
+            90.. => theme::STATUS_ERROR,
+            75..=89 => theme::STATUS_WARNING,
+            _ => theme::DIM,
+        };
+        spans.push(Span::styled(format!(" · ctx {percent}%"), Style::default().fg(color)));
+    }
+    Line::from(spans)
+}
+
+fn compact_count(count: u64) -> String {
+    if count < 1_000 {
+        count.to_string()
+    } else {
+        format!("{}.{}k", count / 1_000, count % 1_000 / 100)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn wrapped(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
@@ -539,7 +661,7 @@ fn wrapped(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn compact_row(run: &AgentRunSnapshot, width: usize) -> Line<'static> {
+fn compact_row(run: &AgentRunSnapshot, width: usize, now_ms: u64) -> Line<'static> {
     let mut spans = vec![badge()];
     spans.push(Span::styled(
         format!(" Tasks {}/{} ", run.validated_count(), run.tasks.len()),
@@ -550,6 +672,12 @@ fn compact_row(run: &AgentRunSnapshot, width: usize) -> Line<'static> {
     }
     spans.push(Span::styled(" · ", dim()));
     spans.extend(status_row(run).spans);
+    if !run.phase.is_finished()
+        && let Some(live) = run.live.first()
+    {
+        spans.push(Span::styled(" · ", dim()));
+        spans.extend(live_row(live, now_ms).spans.into_iter().skip(1));
+    }
     clipped_row(spans, width)
 }
 
@@ -588,10 +716,10 @@ const fn dim() -> Style {
 
 #[cfg(test)]
 mod tests {
-    use super::build_agent_panel_rows;
+    use super::{build_agent_panel_rows, now_ms};
     use crate::agent::model::{
-        AgentActivityLine, AgentActivitySource, AgentRunPhase, AgentRunSnapshot, AgentTask,
-        AgentTaskStatus, ExecutionMode,
+        AgentActivityLine, AgentActivitySource, AgentLiveState, AgentLiveStatus, AgentRunPhase,
+        AgentRunSnapshot, AgentTask, AgentTaskStatus, ExecutionMode,
     };
     use crate::app::App;
     use ratatui::text::Line;
@@ -640,6 +768,8 @@ mod tests {
             ],
             active_task_ids: vec!["t2".to_owned()],
             max_parallel: 3,
+            plan_round: 1,
+            live: Vec::new(),
             activity: vec![
                 AgentActivityLine {
                     source: AgentActivitySource::Orchestrator,
@@ -655,6 +785,59 @@ mod tests {
             summary: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn running_turns_stay_pinned_above_the_activity_with_their_elapsed_time_output_and_context() {
+        let mut run = working_run();
+        run.live = vec![
+            AgentLiveStatus {
+                task_id: None,
+                state: AgentLiveState::Thinking,
+                detail: None,
+                started_at_ms: now_ms() - 75_000,
+                output_chars: 3_400,
+                context_percent: Some(93),
+            },
+            AgentLiveStatus {
+                task_id: Some("t2".to_owned()),
+                state: AgentLiveState::Tool,
+                detail: Some("bash cargo test".to_owned()),
+                started_at_ms: now_ms() - 5_000,
+                output_chars: 0,
+                context_percent: None,
+            },
+        ];
+        // More activity than the column holds: the oldest lines go, the live rows stay.
+        run.activity = (0..30)
+            .map(|index| AgentActivityLine {
+                source: AgentActivitySource::Worker,
+                task_id: Some("t2".to_owned()),
+                text: format!("step {index}"),
+            })
+            .collect();
+        let mut app = agent_app(run);
+        let rows = build_agent_panel_rows(&mut app, WIDTH);
+        let right: Vec<String> = rows.iter().map(|row| columns(row).1).collect();
+
+        assert!(right[0].contains("Esc stops"), "the header tells how to stop: {}", right[0]);
+        assert!(right[1].starts_with("● orchestrator thinking · 1m 1"), "{}", right[1]);
+        assert!(right[1].ends_with("· 3.4k chars · ctx 93%"), "{}", right[1]);
+        assert!(right[2].starts_with("● t2 bash cargo test · 5s"), "{}", right[2]);
+        assert!(!right[2].contains("ctx"), "no context share before the runtime reports one");
+        assert_eq!(
+            right.last().map(String::as_str),
+            Some("▸ t2 step 29"),
+            "the latest activity stays visible"
+        );
+        assert!(!right.iter().any(|line| line.ends_with("step 0")));
+
+        app.session_runtime.agent_run.as_mut().expect("run").phase = AgentRunPhase::Cancelled;
+        let rows = build_agent_panel_rows(&mut app, WIDTH);
+        assert!(
+            !rows.iter().any(|row| columns(row).1.contains("● orchestrator")),
+            "a finished run shows no running turn"
+        );
     }
 
     #[test]
@@ -716,6 +899,43 @@ mod tests {
         assert_eq!(below("t4").trim(), "↳ après #t1");
         assert!(!below("t1").contains('↳'), "a task without dependencies has no dependency row");
         assert!(lefts.iter().any(|left| left == "Workers: t2, t4"));
+    }
+
+    #[test]
+    fn tasks_show_whether_they_are_still_planned_queued_or_ready_to_start() {
+        let left_of = |run: AgentRunSnapshot, id: &str| {
+            build_agent_panel_rows(&mut agent_app(run), WIDTH)
+                .iter()
+                .map(|row| columns(row).0)
+                .find(|left| left.contains(&format!(" {id} ")))
+                .expect(id)
+        };
+        let mut planning = working_run();
+        planning.phase = AgentRunPhase::Planning;
+        planning.tasks[2].status = AgentTaskStatus::Planned;
+        planning.tasks.push(task("t4", AgentTaskStatus::Pending, None));
+        assert!(left_of(planning.clone(), "t3").contains("t3 PLANNING objective of t3"));
+        assert!(
+            left_of(planning.clone(), "t4").contains("t4 QUEUED"),
+            "nothing is ready while the plan is still written"
+        );
+        let lefts: Vec<String> = build_agent_panel_rows(&mut agent_app(planning), WIDTH)
+            .iter()
+            .map(|row| columns(row).0)
+            .collect();
+        assert!(lefts.iter().any(|left| left.contains("Planning: 1 drafted, none started")));
+
+        let mut locked = working_run();
+        locked.plan_round = 2;
+        locked.tasks.push(task("t4", AgentTaskStatus::Pending, None));
+        locked.tasks[3].depends_on = vec!["t2".to_owned()];
+        assert!(left_of(locked.clone(), "t3").contains("t3 READY"));
+        assert!(left_of(locked.clone(), "t4").contains("t4 QUEUED"), "t2 is not validated");
+        let lefts: Vec<String> = build_agent_panel_rows(&mut agent_app(locked), WIDTH)
+            .iter()
+            .map(|row| columns(row).0)
+            .collect();
+        assert!(lefts.iter().any(|left| left.contains("1/4 validated · plan r2")));
     }
 
     #[test]

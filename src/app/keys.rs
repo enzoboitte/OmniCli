@@ -16,6 +16,27 @@ use crate::app::state::AutocompleteKind;
 use crate::app::{input_atoms, input_atoms::InputAtomKind};
 use crate::app::{mention, permissions, questions, slash, subagent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::{Duration, Instant};
+
+/// Two Space or two Esc presses this close together clear the composer or open past messages.
+const DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DoubleKey {
+    Space,
+    Esc,
+}
+
+/// The last Space typed into the composer, or Esc pressed on an idle composer, kept until the
+/// next edit to detect a double press.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DoublePress {
+    key: DoubleKey,
+    at: Instant,
+    /// Composer version right after the press: any later edit or move breaks the pair.
+    input_version: u64,
+    was_empty: bool,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RuntimeCommand {
@@ -645,24 +666,39 @@ fn execute_terminal_action(action: TerminalAction) -> KeyOutcome {
     }
 }
 
+/// Esc: cancel the running turn; on an idle composer, a second Esc right after the first clears
+/// the draft or opens the past messages, like a double Space.
 fn handle_turn_control(app: &mut App) -> bool {
     app.pending_submit = None;
+    let previous = app.double_press.take().map(|press| *press);
     // Clear any pending image attachments on Escape.
     if !app.input.image_payloads.is_empty() {
         app.input.image_payloads.clear();
         app.request_chat_repaint();
     }
-    if matches!(app.status, AppStatus::Thinking | AppStatus::Running)
-        && let Err(message) = super::input_submit::request_cancel(app)
-    {
-        tracing::error!(
-            target: crate::logging::targets::APP_INPUT,
-            event_name = "cancel_request_failed",
-            message = "failed to send manual cancel request",
-            outcome = "failure",
-            error_message = %message,
-        );
+    if matches!(app.status, AppStatus::Thinking | AppStatus::Running) {
+        // An Esc that stops a turn never starts a pair: a hurried double Esc must not wipe the draft.
+        if let Err(message) = super::input_submit::request_cancel(app) {
+            tracing::error!(
+                target: crate::logging::targets::APP_INPUT,
+                event_name = "cancel_request_failed",
+                message = "failed to send manual cancel request",
+                outcome = "failure",
+                error_message = %message,
+            );
+        }
+        return true;
     }
+    let now = super::input_clock::received_at();
+    if handle_double_press(app, DoubleKey::Esc, previous, now) {
+        return true;
+    }
+    app.double_press = Some(Box::new(DoublePress {
+        key: DoubleKey::Esc,
+        at: now,
+        input_version: app.input.version,
+        was_empty: app.input.is_empty(),
+    }));
     true
 }
 
@@ -876,6 +912,10 @@ fn handle_printable_key(app: &mut App, key: KeyEvent) -> bool {
     reclaim_input_from_inline_prompt_if_needed(app);
 
     let now = super::input_clock::received_at();
+    let previous = app.double_press.take().map(|press| *press);
+    if c == ' ' && handle_double_press(app, DoubleKey::Space, previous, now) {
+        return true;
+    }
     match app.paste.burst.on_char(c, now) {
         CharAction::Consumed => {
             // Character absorbed into burst buffer. Don't insert.
@@ -898,7 +938,16 @@ fn handle_printable_key(app: &mut App, key: KeyEvent) -> bool {
             return true;
         }
         CharAction::Passthrough(ch) => {
+            let was_empty = app.input.is_empty();
             let _ = app.input.textarea_insert_char(ch);
+            if ch == ' ' {
+                app.double_press = Some(Box::new(DoublePress {
+                    key: DoubleKey::Space,
+                    at: now,
+                    input_version: app.input.version,
+                    was_empty,
+                }));
+            }
         }
         CharAction::ReleaseHeld(held) => {
             let _ = app.input.textarea_insert_char(held);
@@ -906,6 +955,29 @@ fn handle_printable_key(app: &mut App, key: KeyEvent) -> bool {
         }
     }
 
+    true
+}
+
+/// A second Space or Esc right after the first: an empty composer opens the picker of the past
+/// prompts to rewind to, a draft is cleared.
+fn handle_double_press(
+    app: &mut App,
+    key: DoubleKey,
+    previous: Option<DoublePress>,
+    now: Instant,
+) -> bool {
+    let Some(previous) = previous.filter(|press| {
+        press.key == key
+            && press.input_version == app.input.version
+            && now.saturating_duration_since(press.at) <= DOUBLE_PRESS_WINDOW
+    }) else {
+        return false;
+    };
+    // The first Space was typed; it must not stay behind the picker or in the draft.
+    app.input.clear();
+    if previous.was_empty {
+        crate::app::rewind_view::open(app);
+    }
     true
 }
 
@@ -1110,7 +1182,9 @@ fn handle_subagent_key(app: &mut App, key: KeyEvent) -> KeyOutcome {
 mod tests {
     use super::*;
     use crate::app::keymap::{KeyBinding, KeyBindingSource, KeyCodeSpec, KeySpec, ResolvedKeymap};
-    use crate::app::{ChatMessage, MessageBlock, MessageRole, TextBlock};
+    use crate::app::{
+        ChatMessage, FullscreenView, MessageBlock, MessageRole, SurfaceMode, TextBlock,
+    };
     use crossterm::event::{KeyCode, KeyModifiers};
 
     fn user_message(text: &str) -> ChatMessage {
@@ -1119,6 +1193,162 @@ mod tests {
             vec![MessageBlock::Text(TextBlock::from_complete(text))],
             None,
         )
+    }
+
+    #[test]
+    fn double_space_on_an_empty_composer_opens_past_messages_to_rewind_to() {
+        use crate::agent::wire::BridgeCommand;
+        use crate::app::test_support::{EventClock, app_with_connection, press};
+        let clock = EventClock::new();
+        let (mut app, mut commands) = app_with_connection();
+        app.status = AppStatus::Ready;
+
+        clock.at_millis(0);
+        press(&mut app, KeyCode::Char(' '));
+        clock.at_millis(200);
+        press(&mut app, KeyCode::Char(' '));
+
+        assert_eq!(app.input.text(), "");
+        assert_eq!(app.surface_mode, SurfaceMode::Fullscreen(FullscreenView::Rewind));
+        assert!(matches!(
+            commands.try_recv().expect("past messages requested").command,
+            BridgeCommand::GetRewindTargets { session_id } if session_id == "session-1"
+        ));
+    }
+
+    #[test]
+    fn rewind_picker_lists_the_prompts_and_sends_each_restore_option() {
+        use crate::agent::events::ClientEvent;
+        use crate::agent::model::RewindTarget;
+        use crate::agent::types::RewindRestoreMode;
+        use crate::agent::wire::BridgeCommand;
+        use crate::app::test_support::{EventClock, app_with_connection, press};
+        let target = |uuid: &str, text: &str| RewindTarget {
+            uuid: uuid.into(),
+            first_text: text.into(),
+            input_text: text.into(),
+            index: 0,
+            previous_assistant_uuid: None,
+            resume_anchor_uuid: None,
+        };
+        for (option, expected) in [
+            (0, RewindRestoreMode::Conversation),
+            (1, RewindRestoreMode::Both),
+            (2, RewindRestoreMode::Code),
+        ] {
+            let clock = EventClock::new();
+            let (mut app, mut commands) = app_with_connection();
+            app.status = AppStatus::Ready;
+            clock.at_millis(0);
+            press(&mut app, KeyCode::Esc);
+            clock.at_millis(200);
+            press(&mut app, KeyCode::Esc);
+            assert!(matches!(
+                commands.try_recv().expect("prompts requested").command,
+                BridgeCommand::GetRewindTargets { .. }
+            ));
+            crate::app::handle_client_event(
+                &mut app,
+                ClientEvent::RewindTargetsReceived {
+                    session_id: "session-1".into(),
+                    targets: vec![
+                        target("latest", "second prompt"),
+                        target("first", "first prompt"),
+                    ],
+                    error: None,
+                },
+            );
+
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Enter);
+            assert!(commands.try_recv().is_err(), "choosing a prompt asks what to restore first");
+            for _ in 0..option {
+                press(&mut app, KeyCode::Down);
+            }
+            press(&mut app, KeyCode::Enter);
+
+            assert_eq!(app.surface_mode, SurfaceMode::Chat);
+            assert_eq!(app.input.text(), "", "no slash command is written in the input");
+            let BridgeCommand::Rewind { target_user_message_id, restore_mode, .. } =
+                commands.try_recv().expect("rewind sent").command
+            else {
+                panic!("expected a rewind command");
+            };
+            assert_eq!(target_user_message_id, "first");
+            assert_eq!(restore_mode, expected);
+        }
+    }
+
+    #[test]
+    fn double_space_clears_a_draft_but_slow_or_separated_spaces_are_typed() {
+        use crate::app::test_support::{EventClock, app_with_connection, press};
+        let clock = EventClock::new();
+        let (mut app, _commands) = app_with_connection();
+        app.status = AppStatus::Ready;
+        app.input.set_text("fix the build");
+
+        clock.at_millis(0);
+        press(&mut app, KeyCode::Char(' '));
+        clock.at_millis(300);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.input.text(), "");
+
+        app.input.set_text("a");
+        clock.at_millis(1_000);
+        press(&mut app, KeyCode::Char(' '));
+        clock.at_millis(1_600);
+        press(&mut app, KeyCode::Char(' '));
+        clock.at_millis(1_700);
+        press(&mut app, KeyCode::Char('b'));
+        clock.at_millis(1_800);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.input.text(), "a  b ");
+    }
+
+    #[test]
+    fn double_esc_clears_a_draft_then_opens_past_messages_but_never_after_stopping_a_turn() {
+        use crate::agent::wire::BridgeCommand;
+        use crate::app::test_support::{EventClock, app_with_connection, press};
+        let clock = EventClock::new();
+        let (mut app, mut commands) = app_with_connection();
+        app.status = AppStatus::Ready;
+        app.input.set_text("fix the build");
+
+        clock.at_millis(0);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input.text(), "fix the build", "a single Esc keeps the draft");
+        clock.at_millis(250);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input.text(), "");
+
+        clock.at_millis(1_000);
+        press(&mut app, KeyCode::Esc);
+        clock.at_millis(1_200);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input.text(), "");
+        assert_eq!(app.surface_mode, SurfaceMode::Fullscreen(FullscreenView::Rewind));
+        assert!(matches!(
+            commands.try_recv().expect("past messages requested").command,
+            BridgeCommand::GetRewindTargets { session_id } if session_id == "session-1"
+        ));
+        clock.at_millis(1_500);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.surface_mode, SurfaceMode::Chat, "Esc closes the picker");
+
+        app.input.set_text("keep me");
+        clock.at_millis(2_000);
+        press(&mut app, KeyCode::Esc);
+        clock.at_millis(2_700);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input.text(), "keep me", "slow presses are two single Esc");
+
+        app.status = AppStatus::Running;
+        clock.at_millis(3_000);
+        press(&mut app, KeyCode::Esc);
+        app.status = AppStatus::Ready;
+        clock.at_millis(3_100);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input.text(), "keep me", "the Esc that stopped the turn starts no pair");
     }
 
     #[test]

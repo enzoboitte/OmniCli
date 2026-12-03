@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! AI providers saved from `/providers`: their names, kinds and URLs live in
-//! `providers.json` next to the app settings; their API keys and tokens live in the
-//! OS keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
+//! `providers.json` next to the app settings; their API keys and tokens live apart in
+//! `provider-secrets.json`, readable only by the user, so the store can be shared or
+//! inspected without exposing them.
 
 use crate::agent::wire::{ProviderEndpoint, ProviderKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const STORE_FILE: &str = "providers.json";
-const KEYRING_SERVICE: &str = "omnicli";
-/// Service used before the rename; secrets found there are moved to the new service.
-const LEGACY_KEYRING_SERVICE: &str = "claude-rs";
+const SECRETS_FILE: &str = "provider-secrets.json";
 
 /// How a provider that offers both signs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,11 +19,11 @@ const LEGACY_KEYRING_SERVICE: &str = "claude-rs";
 pub enum AuthMethod {
     /// The account signed in on this computer (GitHub login, Claude subscription).
     Account,
-    /// A key or token stored in the OS keychain.
+    /// A key or token saved with the provider.
     ApiKey,
 }
 
-/// Whether a provider uses a key or token from the keychain.
+/// Whether a provider uses a saved key or token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretUse {
     Required,
@@ -43,6 +43,10 @@ pub struct SavedProvider {
     /// Account or API key, for GitHub Copilot and Claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthMethod>,
+    /// Context window of the provider's models, in tokens, when the server reports none or
+    /// a wrong one. Edited in `providers.json`; `/providers` keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 /// Kinds that sign in with an account or a key.
@@ -160,56 +164,62 @@ fn write_document(path: &Path, document: &StoreDocument) -> Result<(), String> {
     crate::json_file::replace(path, &document).map_err(|error| error.to_string())
 }
 
-fn keyring_entry(name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("provider/{name}"))
-        .map_err(|error| format!("keychain unavailable: {error}"))
+/// Keys and tokens by provider name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SecretsDocument {
+    #[serde(default)]
+    providers: BTreeMap<String, String>,
 }
 
-pub fn set_secret(name: &str, secret: &str) -> Result<(), String> {
-    keyring_entry(name)?
-        .set_password(secret)
-        .map_err(|error| format!("cannot store the key in the keychain: {error}"))
+fn secrets_path(store: &Path) -> PathBuf {
+    store.with_file_name(SECRETS_FILE)
 }
 
-pub fn delete_secret(name: &str) {
-    if let Ok(entry) = keyring_entry(name) {
-        let _ = entry.delete_credential();
+fn load_secrets(store: Option<&Path>) -> BTreeMap<String, String> {
+    store
+        .and_then(|path| std::fs::read_to_string(secrets_path(path)).ok())
+        .and_then(|text| serde_json::from_str::<SecretsDocument>(&text).ok())
+        .map(|document| document.providers)
+        .unwrap_or_default()
+}
+
+fn write_secrets(store: Option<&Path>, secrets: BTreeMap<String, String>) -> Result<(), String> {
+    let path = secrets_path(store.ok_or("no configuration directory is available")?);
+    let document = serde_json::to_value(SecretsDocument { providers: secrets })
+        .map_err(|error| error.to_string())?;
+    crate::json_file::replace(&path, &document).map_err(|error| error.to_string())
+}
+
+pub fn set_secret(store: Option<&Path>, name: &str, secret: &str) -> Result<(), String> {
+    let mut secrets = load_secrets(store);
+    secrets.insert(name.to_owned(), secret.to_owned());
+    write_secrets(store, secrets).map_err(|error| format!("cannot save the key: {error}"))
+}
+
+pub fn delete_secret(store: Option<&Path>, name: &str) -> Result<(), String> {
+    let mut secrets = load_secrets(store);
+    if secrets.remove(name).is_none() {
+        return Ok(());
     }
-    if let Ok(entry) = keyring::Entry::new(LEGACY_KEYRING_SERVICE, &format!("provider/{name}")) {
-        let _ = entry.delete_credential();
-    }
+    write_secrets(store, secrets).map_err(|error| format!("cannot delete the key: {error}"))
 }
 
 #[must_use]
-pub fn has_secret(name: &str) -> bool {
-    secret(name).is_some()
-}
-
-fn secret(name: &str) -> Option<String> {
-    let current =
-        keyring_entry(name).ok()?.get_password().ok().filter(|value| !value.trim().is_empty());
-    current.or_else(|| migrate_legacy_secret(name))
-}
-
-fn migrate_legacy_secret(name: &str) -> Option<String> {
-    let legacy = keyring::Entry::new(LEGACY_KEYRING_SERVICE, &format!("provider/{name}")).ok()?;
-    let value = legacy.get_password().ok().filter(|value| !value.trim().is_empty())?;
-    if set_secret(name, &value).is_ok() {
-        let _ = legacy.delete_credential();
-    }
-    Some(value)
+pub fn has_secret(store: Option<&Path>, name: &str) -> bool {
+    load_secrets(store).get(name).is_some_and(|value| !value.trim().is_empty())
 }
 
 /// The saved providers with their secrets, ready for the bridge.
 #[must_use]
 pub fn endpoints(store: Option<&Path>) -> Vec<ProviderEndpoint> {
+    let mut secrets = load_secrets(store);
     load(store)
         .into_iter()
         .map(|provider| {
             let secret = if provider.secret_use() == SecretUse::Unused {
                 None
             } else {
-                secret(&provider.name)
+                secrets.remove(&provider.name).filter(|value| !value.trim().is_empty())
             };
             let is_copilot = provider.kind == ProviderKind::GithubCopilot;
             ProviderEndpoint {
@@ -219,6 +229,7 @@ pub fn endpoints(store: Option<&Path>) -> Vec<ProviderEndpoint> {
                 api_key: if is_copilot { None } else { secret.clone() },
                 account: provider.account,
                 token: if is_copilot { secret } else { None },
+                context_window: provider.context_window,
             }
         })
         .collect()
@@ -252,6 +263,7 @@ mod tests {
                 base_url: Some("https://chat.example/api/agents/v1".into()),
                 account: None,
                 auth: None,
+                context_window: None,
             },
             SavedProvider {
                 name: "perso".into(),
@@ -259,12 +271,46 @@ mod tests {
                 base_url: None,
                 account: Some("me".into()),
                 auth: None,
+                context_window: None,
             },
         ];
         save_to(&path, &providers).unwrap();
         assert_eq!(load_from(&path), providers);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("api_key") && !text.contains("token"));
+    }
+
+    #[test]
+    fn secrets_are_saved_apart_from_the_store_and_reach_the_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join(STORE_FILE);
+        let providers = vec![SavedProvider {
+            name: "local".into(),
+            kind: ProviderKind::LlamaCpp,
+            base_url: Some("http://127.0.0.1:8080/v1".into()),
+            account: None,
+            auth: None,
+            context_window: Some(32_768),
+        }];
+        save_to(&store, &providers).unwrap();
+        set_secret(Some(&store), "local", "sk-local").unwrap();
+
+        assert!(has_secret(Some(&store), "local"));
+        assert!(!std::fs::read_to_string(&store).unwrap().contains("sk-local"));
+        let secrets = dir.path().join(SECRETS_FILE);
+        assert!(std::fs::read_to_string(&secrets).unwrap().contains("sk-local"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secrets).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(endpoints(Some(&store))[0].api_key.as_deref(), Some("sk-local"));
+        assert_eq!(endpoints(Some(&store))[0].context_window, Some(32_768));
+
+        delete_secret(Some(&store), "local").unwrap();
+        assert!(!has_secret(Some(&store), "local"));
+        assert_eq!(endpoints(Some(&store))[0].api_key, None);
     }
 
     #[test]

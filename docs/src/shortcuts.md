@@ -51,12 +51,14 @@ In a transcript, `Up` and `Down` scroll, `Page Up` and `Page Down` scroll by a p
 | --- | --- |
 | `Enter` | Submit. |
 | `Shift+Enter`, `Ctrl+Enter` | Insert newline. |
-| `Esc` | Cancel the active assistant turn. |
+| `Esc` | Cancel the active assistant turn. In agent mode it stops the orchestrator and every worker, even with a hanging server, and the run can be resumed with `/agent-resume`. |
+| `Esc` `Esc` | Pressed twice quickly (within 400 ms) while no turn runs: clears the draft, or, with an empty input, opens a list of every prompt sent in the conversation (`Up`/`Down`, `Enter`, `Esc` cancels). Picking a prompt offers three restores: conversation only (the prompt goes back to the input), conversation and code, or code only (the conversation is kept). No command is written in the input. An `Esc` that stops a turn never starts a double press. |
 | `Ctrl+C` | Clear the local draft, or quit when the draft is empty. |
 | `Tab` | Focus prompts or accept suggestions. |
 | `Shift+Tab`, `Shift+Right` | Switch to the next permission mode, wrapping after the last. |
 | `Shift+Left` | Switch to the previous permission mode, wrapping before the first. |
 | `Ctrl+T` | Toggle the execution mode between `classic` and `agent` when the turn is idle. |
+| `Space` `Space` | Pressed twice quickly (within 400 ms) in the input: clears the draft, or, with an empty input, opens a list of every prompt sent in the conversation (`Up`/`Down`, `Enter`, `Esc` cancels). Picking a prompt offers three restores: conversation only (the prompt goes back to the input), conversation and code, or code only (the conversation is kept). No command is written in the input. |
 | `Shift+Up`, `Shift+Down` | Raise or lower effort to the next level the current model supports, stopping at the highest and lowest level. |
 | `Up` | Move up through text, or recall the latest user message when the input is empty. In agent mode with a Todo, `Up` and `Down` on an empty input select a task to inspect instead, and `Enter` opens that task's worker history (read-only: `Up`/`Down` change task, `Shift+Up`/`Shift+Down`/`Page Up`/`Page Down`/wheel scroll the history, `Esc` or `q` close). |
 | `Left` | Move left through text, or open `/agents` when the input is empty. |

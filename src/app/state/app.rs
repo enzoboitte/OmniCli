@@ -29,6 +29,7 @@ pub struct App {
     pub(crate) providers_view: Option<crate::app::providers_view::ProvidersView>,
     /// State of the full-screen `/model` view.
     pub(crate) models_view: Option<crate::app::models_view::ModelsView>,
+    pub(crate) rewind_view: Option<Box<crate::app::rewind_view::RewindView>>,
     /// The session that already received the model saved by `/model`.
     pub(crate) saved_model_session: Option<String>,
     pub transcript: Transcript,
@@ -85,6 +86,8 @@ pub struct App {
     /// If another editing-like event or a paste payload arrives in the same
     /// drain cycle, this is cleared and no submit occurs.
     pub pending_submit: Option<InputSnapshot>,
+    /// The last Space typed into the composer, for the double-Space shortcut.
+    pub(crate) double_press: Option<Box<crate::app::keys::DoublePress>>,
     /// Mouse capture released so the terminal can select conversation text.
     pub mouse_text_selection: bool,
     /// Conversation text selected with the mouse inside the app.
@@ -267,6 +270,7 @@ impl App {
             settings_home_override: None,
             providers_view: None,
             models_view: None,
+            rewind_view: None,
             saved_model_session: None,
             transcript: Transcript::default(),
             session_runtime: SessionRuntimeState::test_default(),
@@ -304,6 +308,7 @@ impl App {
             slash: slash::SlashAutocomplete::default(),
             subagent: None,
             pending_submit: None,
+            double_press: None,
             mouse_text_selection: false,
             chat_selection: None,
             chat_live_area: ratatui::layout::Rect::default(),

@@ -634,6 +634,7 @@ pub(super) fn handle_turn_error_event(
     queued_turn_count: Option<usize>,
     api_error_status: Option<u16>,
     terminal_reason: Option<crate::agent::types::TerminalReason>,
+    recoverable: bool,
 ) {
     log_queued_turn_count(app, queued_turn_count, "error");
     let exit = begin_turn_exit(app, false);
@@ -676,9 +677,10 @@ pub(super) fn handle_turn_error_event(
     // The composer may already contain the next unsent message. An error in
     // the active turn does not consume that draft or its paste/image atoms.
     app.pending_submit = None;
-    app.status = match error_class {
-        TurnErrorClass::PlanLimit => AppStatus::Ready,
-        _ => AppStatus::Error,
+    app.status = if recoverable || error_class == TurnErrorClass::PlanLimit {
+        AppStatus::Ready
+    } else {
+        AppStatus::Error
     };
     // A failed reply owns its notice even when no assistant text arrived. Keep
     // that owner alive until the notice is attached, then release turn tracking.
@@ -942,38 +944,27 @@ fn mark_turn_exit_assistant_layout_dirty(app: &mut App, idx: Option<usize>) {
 }
 
 fn push_turn_error_message(app: &mut App, error: &str, class: TurnErrorClass) {
-    let message = match class {
-        TurnErrorClass::PlanLimit => {
-            let summary = summarize_internal_error(error);
-            format!(
-                "Turn blocked by account or plan limits: {summary}\n\n{PLAN_LIMIT_NEXT_STEPS_HINT}"
-            )
-        }
-        TurnErrorClass::AuthRequired => {
-            format!("{AUTH_REQUIRED_NEXT_STEPS_HINT}\n\n{TURN_ERROR_INPUT_LOCK_HINT}")
-        }
-        TurnErrorClass::AccountAccess => {
-            let summary = summarize_internal_error(error);
-            format!(
-                "The current account or organization cannot use the requested resource: {summary}\n\n{TURN_ERROR_INPUT_LOCK_HINT}"
-            )
-        }
-        TurnErrorClass::ModelUnavailable => {
-            let summary = summarize_internal_error(error);
-            format!(
-                "The selected model is unavailable: {summary}\n\nUse /model to choose another available model.\n\n{TURN_ERROR_INPUT_LOCK_HINT}"
-            )
-        }
-        TurnErrorClass::TransientService => {
-            let summary = summarize_internal_error(error);
-            format!(
-                "The service is temporarily overloaded or unavailable: {summary}\n\nWait a moment and retry.\n\n{TURN_ERROR_INPUT_LOCK_HINT}"
-            )
-        }
-        TurnErrorClass::Internal | TurnErrorClass::Other => {
-            format!("Turn failed: {error}\n\n{TURN_ERROR_INPUT_LOCK_HINT}")
-        }
+    let summary = summarize_internal_error(error);
+    let mut message = match class {
+        TurnErrorClass::PlanLimit => format!(
+            "Turn blocked by account or plan limits: {summary}\n\n{PLAN_LIMIT_NEXT_STEPS_HINT}"
+        ),
+        TurnErrorClass::AuthRequired => AUTH_REQUIRED_NEXT_STEPS_HINT.to_owned(),
+        TurnErrorClass::AccountAccess => format!(
+            "The current account or organization cannot use the requested resource: {summary}"
+        ),
+        TurnErrorClass::ModelUnavailable => format!(
+            "The selected model is unavailable: {summary}\n\nUse /model to choose another available model."
+        ),
+        TurnErrorClass::TransientService => format!(
+            "The service is temporarily overloaded or unavailable: {summary}\n\nWait a moment and retry."
+        ),
+        TurnErrorClass::Internal | TurnErrorClass::Other => format!("Turn failed: {error}"),
     };
+    if app.status == AppStatus::Error {
+        message.push_str("\n\n");
+        message.push_str(TURN_ERROR_INPUT_LOCK_HINT);
+    }
     super::notices::emit_system_notice(app, SystemSeverity::Error, &message);
 }
 

@@ -414,6 +414,7 @@ fn fail_turn(app: &mut App, class: TurnErrorClass, message: &str) {
             queued_turn_count: Some(0),
             api_error_status: None,
             terminal_reason: Some(crate::agent::types::TerminalReason::ApiError),
+            recoverable: false,
         },
     );
 }

@@ -520,7 +520,8 @@ mod tests {
         assert_eq!(saved_provider_start_model(&plain, saved()).as_deref(), Some("LLMTyche/qwen3"));
         assert_eq!(saved_provider_start_model(&plain, Some("opus".to_owned())), None);
         assert_eq!(saved_provider_start_model(&plain, None), None);
-        let chosen = SessionLaunchSettings { model: Some("haiku".to_owned()), ..Default::default() };
+        let chosen =
+            SessionLaunchSettings { model: Some("haiku".to_owned()), ..Default::default() };
         assert_eq!(saved_provider_start_model(&chosen, saved()), None);
     }
 

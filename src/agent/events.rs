@@ -138,6 +138,8 @@ pub enum ClientEvent {
         queued_turn_count: Option<usize>,
         api_error_status: Option<u16>,
         terminal_reason: Option<crate::agent::types::TerminalReason>,
+        /// The session stays usable after the error, so the composer stays editable.
+        recoverable: bool,
     },
     /// Background connection completed successfully.
     Connected {
@@ -223,7 +225,7 @@ pub enum ClientEvent {
     /// Status snapshot received from bridge (account info).
     StatusSnapshotReceived { session_id: String, account: model::AccountInfo },
     /// Session context window usage received from bridge.
-    ContextUsageReceived { session_id: String, percentage: Option<u8> },
+    ContextUsageReceived { session_id: String, percentage: Option<u8>, window_tokens: Option<u64> },
     StructuredUsageReceived {
         session_id: String,
         snapshot: Option<crate::agent::types::StructuredUsageSnapshot>,

@@ -365,7 +365,8 @@ fn terminal_results_preserve_queue_counts_reasons_and_error_metadata() {
                 sdk_result_subtype: Some("error_during_execution".into()),
                 assistant_error: Some("overloaded_error".into()),
                 api_error_status: expected_status,
-                terminal_reason: Some(types::TerminalReason::ApiError)
+                terminal_reason: Some(types::TerminalReason::ApiError),
+                recoverable: false,
             }
         );
     }
@@ -693,13 +694,19 @@ fn subagent_envelopes_preserve_transcripts_errors_and_stop_run_identity() {
 fn agent_run_updates_decode_the_bridge_snapshot() {
     let envelope = decode(json!({"event":"session_update","session_id":"agent-session",
         "update":{"type":"agent_run_update","run":{"phase":"working","active_task_ids":["t2"],"max_parallel":3,
+            "plan_round":2,
             "tasks":[
                 {"id":"t1","objective":"parse","depends_on":[],"status":"validated","attempts":1,
                     "report":"STATUS: done"},
                 {"id":"t2","objective":"test","depends_on":["t1"],"files":["tests/parse.rs"],
                     "status":"in_progress","attempts":2,
-                    "failure":"tests fail"}],
-            "activity":[{"source":"worker","task_id":"t2","text":"bash cargo test"}]}}}));
+                    "failure":"tests fail"},
+                {"id":"t3","objective":"docs","depends_on":[],"files":["README.md"],
+                    "status":"planned","attempts":0}],
+            "activity":[{"source":"worker","task_id":"t2","text":"bash cargo test"}],
+            "live":[{"state":"thinking","started_at_ms":1_700_000_000_000_u64,"output_chars":420,"context_percent":91},
+                {"task_id":"t2","state":"tool","detail":"bash cargo test","started_at_ms":1_700_000_001_000_u64,
+                    "output_chars":0}]}}}));
     let BridgeEvent::SessionUpdate { update: types::SessionUpdate::AgentRunUpdate { run }, .. } =
         envelope.event
     else {
@@ -711,9 +718,17 @@ fn agent_run_updates_decode_the_bridge_snapshot() {
     assert_eq!(run.tasks[1].files, ["tests/parse.rs"]);
     assert!(run.is_running("t2"));
     assert_eq!(run.max_parallel, 3);
+    assert_eq!(run.plan_round, 2);
+    assert!(run.is_planning());
     assert_eq!(run.tasks[1].status, crate::agent::model::AgentTaskStatus::InProgress);
     assert_eq!(run.tasks[1].failure.as_deref(), Some("tests fail"));
     assert_eq!(run.activity[0].source, crate::agent::model::AgentActivitySource::Worker);
+    assert_eq!(run.live[0].task_id, None);
+    assert_eq!(run.live[0].state, crate::agent::model::AgentLiveState::Thinking);
+    assert_eq!((run.live[0].output_chars, run.live[0].context_percent), (420, Some(91)));
+    assert_eq!(run.live[1].task_id.as_deref(), Some("t2"));
+    assert_eq!(run.live[1].detail.as_deref(), Some("bash cargo test"));
+    assert_eq!(run.live[1].context_percent, None);
     assert_eq!(run.summary, None);
 
     let envelope = decode(json!({"event":"session_update","session_id":"agent-session",

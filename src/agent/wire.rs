@@ -39,7 +39,7 @@ pub struct ProviderConfig {
     pub copilot_account: Option<String>,
 }
 
-/// A provider connection saved in the app; secrets come from the OS keychain.
+/// A provider connection saved in the app; secrets come from `provider-secrets.json`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderEndpoint {
     pub name: String,
@@ -52,6 +52,9 @@ pub struct ProviderEndpoint {
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Context window of the provider's models, in tokens, overriding what the server reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 impl std::fmt::Debug for ProviderEndpoint {
@@ -63,6 +66,7 @@ impl std::fmt::Debug for ProviderEndpoint {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("account", &self.account)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("context_window", &self.context_window)
             .finish()
     }
 }
@@ -654,6 +658,9 @@ pub enum BridgeEvent {
         api_error_status: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terminal_reason: Option<types::TerminalReason>,
+        /// The session stays usable: the next prompt can be sent right away.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recoverable: bool,
     },
     SlashError {
         session_id: String,
@@ -720,6 +727,9 @@ pub enum BridgeEvent {
     ContextUsage {
         session_id: String,
         percentage: Option<u8>,
+        /// The context window the percentage is measured against, in tokens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_tokens: Option<u64>,
     },
     UsageSnapshot {
         session_id: String,

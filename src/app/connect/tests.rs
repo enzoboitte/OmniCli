@@ -62,6 +62,14 @@ async fn turn_error_dispatch_preserves_classification_authority_and_fallback() {
             false,
         ),
         (
+            r#"{"event":"turn_error","session_id":"recoverable-session","message":"agent mode: orchestrator: No response was returned","error_kind":"other","recoverable":true}"#,
+            "recoverable-session",
+            "agent mode: orchestrator: No response was returned",
+            Some(TurnErrorClass::Other),
+            "Turn failed",
+            true,
+        ),
+        (
             r#"{"event":"turn_error","session_id":"unknown-tag-session","message":"Quota exhausted until the next allowance window","error_kind":"future_error_kind"}"#,
             "unknown-tag-session",
             "Quota exhausted until the next allowance window",

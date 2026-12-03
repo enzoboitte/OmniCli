@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { AgentActivityLine, AgentRunPhase, AgentRunSnapshot, AgentTask, AgentWorkerEvent } from "../types.js";
+import type { AgentActivityLine, AgentLiveStatus, AgentRunPhase, AgentRunSnapshot, AgentTask, AgentWorkerEvent } from "../types.js";
 import type { ProviderPermissionDecision, ProviderSessionHandle } from "./provider_catalog.js";
 import { providerToolCall, providerToolCallUpdate } from "./provider_tool_events.js";
 import { asRecordOrNull } from "./shared.js";
@@ -19,17 +19,40 @@ export const AGENT_LIMITS = {
   orchestratorToolCalls: 25,
   /** Orchestrator turns in a row that neither plan, dispatch nor validate while no worker runs. */
   idleTurns: 3,
+  /** Read-only tool calls the orchestrator may make before the Todo exists; later ones are denied. */
+  explorationToolCalls: 12,
+  /** Failed or empty orchestrator turns in a row, each retried in a fresh session. */
+  orchestratorRecoveries: 3,
+  /** Share of the context window past which the orchestrator continues in a fresh session. */
+  orchestratorContextRatio: 0.75,
   tasks: 40,
+  /** Orchestrator turns that may add tasks; each one ends by locking what it planned. */
+  planRounds: 6,
   /** Files one micro-task may own. */
   filesPerTask: 2,
   attemptsPerTask: 3,
   /** Tool calls of one worker; later calls are denied, then the worker is stopped. */
   workerToolCalls: 40,
   workerAbortGrace: 5,
+  /** Share of the context window past which a running orchestrator turn stops and continues in a fresh session. */
+  orchestratorContextStopRatio: 0.9,
+  /** Share past which a worker is told to finish and report. */
+  workerContextWarnRatio: 0.8,
+  /** Share past which a worker is stopped before the request overflows the window. */
+  workerContextStopRatio: 0.95,
+  /** Seconds without any event from the model before its turn is stopped. */
+  stallSeconds: 300,
 } as const;
 
-const ORCHESTRATOR_TOOLS = ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task"] as const;
-const PLANNING_TOOLS: readonly string[] = ["create_todo", "dispatch_worker", "validate_task"];
+/** Rough characters per token, to turn a token window into text budgets. */
+const CHARS_PER_TOKEN = 3.5;
+/** How long a stopped turn may take to wind down before the run goes on without it. */
+const ABORT_GRACE_MS = 2_000;
+/** Minimum delay between two snapshots published for live progress alone. */
+const LIVE_PUBLISH_MS = 500;
+
+const ORCHESTRATOR_TOOLS = ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task", "answer_directly"] as const;
+const PLANNING_TOOLS: readonly string[] = ["create_todo", "dispatch_worker", "validate_task", "answer_directly"];
 const ACTIVITY_LINES = 16;
 const REPORT_CHARS = 3_000;
 const DIFF_CHARS = 4_000;
@@ -81,8 +104,24 @@ export interface AgentRunHost {
   emitText(text: string): void;
   /** The changes made to `paths`. */
   diff(paths: string[]): Promise<string>;
-  /** How many workers may run at once, read when the run starts. */
+  /** How many workers may run at once, read when the run starts; `setMaxParallel` applies later changes. */
   maxParallel(): Promise<number>;
+  /** The model's context window in tokens as the server reports it, when known. */
+  contextWindow(): Promise<number | undefined>;
+  /** The share of the context window (0-100) used by the fullest session of the run. */
+  contextUsage(percent: number): void;
+  /** Save the run's state to resume it after a crash or a stop; undefined once it is complete. */
+  persist(state: AgentRunState | undefined): void;
+}
+
+/** What a run needs to continue in a later process. */
+export interface AgentRunState {
+  /** "running" while the run goes on; "interrupted" once it stopped before the end. */
+  state: "running" | "interrupted";
+  request: string;
+  context?: string;
+  tasks: AgentTask[];
+  briefs: Record<string, Brief>;
 }
 
 export interface AgentRunOutcome {
@@ -94,23 +133,138 @@ interface TurnResult {
   text: string;
   error?: string;
   aborted: boolean;
+  toolCalls: number;
+  /** Why the run stopped the turn itself. */
+  stopped?: TurnStop;
 }
 
+/** Why a turn was stopped before the model ended it. */
+interface TurnStop {
+  kind: "context" | "output" | "stall" | "tools" | "cancelled";
+  message: string;
+}
+
+/**
+ * What one model session is doing: its turn's state for the live view, how much it produced since
+ * it last acted, how full its context is, and how to stop its running turn.
+ */
+class TurnMonitor {
+  state: AgentLiveStatus["state"] = "waiting";
+  detail: string | undefined;
+  startedAt = 0;
+  lastEventAt = 0;
+  outputChars = 0;
+  active = false;
+  /** Stops the running turn; set by `runTurn` while it runs. */
+  stop: ((stop: TurnStop) => void) | undefined;
+  private usageRatio = 0;
+  private billedRatio = 0;
+  private tokenLimit = 0;
+
+  constructor(private readonly window: number | undefined, private readonly changed: () => void) {}
+
+  /** Share of the context window in use: the larger of the runtime's count and the last request's billed input. */
+  get ratio(): number {
+    return Math.max(this.usageRatio, this.billedRatio);
+  }
+
+  get measured(): boolean {
+    return this.usageRatio > 0 || this.billedRatio > 0;
+  }
+
+  begin(): void {
+    this.active = true;
+    this.state = "waiting";
+    this.detail = undefined;
+    this.startedAt = Date.now();
+    this.lastEventAt = this.startedAt;
+    this.outputChars = 0;
+    this.changed();
+  }
+
+  end(): void {
+    this.active = false;
+    this.stop = undefined;
+    this.changed();
+  }
+
+  observe(type: string, data: Record<string, unknown>): void {
+    this.lastEventAt = Date.now();
+    if (type === "assistant.reasoning_delta" || type === "assistant.message_delta") {
+      this.state = type === "assistant.reasoning_delta" ? "thinking" : "writing";
+      this.outputChars += stringField(data, "deltaContent")?.length ?? 0;
+    } else if (type === "tool.execution_start") {
+      this.state = "tool";
+      this.detail = describeTool(stringField(data, "toolName") ?? "tool", data.arguments);
+      this.outputChars = 0;
+    } else if (type === "tool.execution_complete") {
+      this.state = "waiting";
+      this.detail = undefined;
+    } else if (type === "session.usage_info") {
+      const limit = numberField(data, "tokenLimit") ?? 0;
+      const current = numberField(data, "currentTokens");
+      if (limit > 0) this.tokenLimit = limit;
+      const window = this.limit();
+      if (window && current !== undefined) this.usageRatio = current / window;
+    } else if (type === "assistant.usage") {
+      const input = numberField(data, "inputTokens");
+      const window = this.limit();
+      if (window && input !== undefined && input > 0) this.billedRatio = input / window;
+    } else {
+      return;
+    }
+    this.changed();
+  }
+
+  live(taskId?: string): AgentLiveStatus {
+    return {
+      ...(taskId ? { task_id: taskId } : {}),
+      state: this.state,
+      ...(this.detail ? { detail: this.detail } : {}),
+      started_at_ms: this.startedAt,
+      output_chars: this.outputChars,
+      ...(this.measured ? { context_percent: Math.min(100, Math.round(this.ratio * 100)) } : {}),
+    };
+  }
+
+  /** The smaller of the server's window and the runtime's limit: a local server may hold less than the runtime assumes. */
+  private limit(): number | undefined {
+    const limits = [this.window, this.tokenLimit].filter((value): value is number => value !== undefined && value > 0);
+    return limits.length > 0 ? Math.min(...limits) : undefined;
+  }
+}
+
+/** Reasoning and text a model may produce without acting before its turn is stopped. */
+function outputBudget(window: number | undefined): number {
+  return window ? Math.max(8_000, Math.min(32_000, Math.round(window * 1.5))) : 24_000;
+}
+
+/**
+ * How the orchestrator acts: native tool calls, or JSON actions in its replies for servers whose
+ * tool-call parsing drops the model's calls (it then answers nothing at all).
+ */
+type OrchestratorProtocol = "tools" | "text";
+
+const TEXT_ACTIONS: readonly string[] = ["create_todo", "dispatch_worker", "validate_task", "answer_directly"];
+
 /** The orchestrator's instructions for a task's next worker. */
-interface Brief {
+export interface Brief {
   objective?: string;
   context: string;
 }
 
 interface RunningWorker {
   handle?: ProviderSessionHandle;
+  monitor?: TurnMonitor;
   done: Promise<void>;
 }
 
-function orchestratorPrompt(maxParallel: number): string {
+function orchestratorPrompt(maxParallel: number, protocol: OrchestratorProtocol): string {
   return [
     "You are the orchestrator of a team of coding workers. You never write code, edit files or run commands yourself.",
-    "Your tools: view, grep and glob to inspect the project (read-only), and create_todo, dispatch_worker and validate_task to plan and drive the work.",
+    protocol === "tools"
+      ? "Your tools: view, grep and glob to inspect the project (read-only), create_todo, dispatch_worker and validate_task to plan and drive the work, and answer_directly for a pure question."
+      : "You have no tools: you plan and drive the work with the JSON actions create_todo, dispatch_worker, validate_task and answer_directly described below.",
     "",
     "Planning rules (mandatory):",
     "- Split the request into many micro-tasks. One task = one file or one unit responsibility: one type or model, one function or route, the unit tests of one module, one UI update, one configuration change.",
@@ -120,14 +274,35 @@ function orchestratorPrompt(maxParallel: number): string {
     "- Keep the graph wide: independent tasks get no dependency between them, so they run in parallel.",
     "",
     "Cycle:",
-    "1. Inspect the project only as much as planning needs, then call create_todo.",
+    protocol === "tools"
+      ? `1. Inspect the project only as much as planning needs (at most ${AGENT_LIMITS.explorationToolCalls} view/grep/glob calls before the Todo exists; the workers read the details themselves), then call create_todo in the same turn.`
+      : "1. Call create_todo with the plan; the workers inspect the project themselves.",
     `2. Every PENDING task whose dependencies are all VALIDATED starts automatically in a fresh worker with full tools, up to ${maxParallel} at once. Reports arrive in your next messages, sometimes several at once.`,
     "3. For each report, check the evidence (diff, test output); inspect files read-only when unsure. Call validate_task with approved=true only when the task is done and verified: this immediately starts the tasks waiting on it. Otherwise call it with approved=false and what is wrong, then dispatch_worker on that task with corrective instructions.",
     "4. Repeat until every task is VALIDATED. The final summary is written for you afterwards.",
-    "If the request needs no change to the project (a question), answer it directly without creating a Todo.",
+    "Acting is mandatory:",
+    "- Never end a turn with a message that announces, describes or asks permission for the plan (\"I will start\", \"here is what I am going to do\", \"shall I begin?\"). The user already asked: call create_todo now; the workers start by themselves.",
+    "- Tasks you create are PLANNED: no worker starts during your turn. Add every task of the plan (create_todo may be called several times, a few tasks per call), then end your turn: the plan is locked and the workers start in dependency order.",
+    "- Any request that needs files created or changed, commands run or code migrated is done through create_todo, however large it is: plan the first micro-tasks now and add more with create_todo once they are validated.",
+    "- Only a purely informative question that changes nothing in the project may be answered without a Todo, and only through answer_directly. A plain text reply never ends the run.",
     "The <todo_state> block at the end of each message is the authoritative state of the plan.",
+    ...(protocol === "text" ? TEXT_PROTOCOL : []),
   ].join("\n");
 }
+
+const TEXT_PROTOCOL = [
+  "",
+  "Action format (mandatory): to call create_todo, dispatch_worker or validate_task, reply with one fenced json block holding an object with an \"action\" field and the action's arguments, or {\"actions\": [...]} for several. Examples:",
+  "```json",
+  "{\"action\": \"create_todo\", \"tasks\": [{\"id\": \"t1\", \"objective\": \"Create the User type\", \"files\": [\"src/user.ts\"], \"depends_on\": []}, {\"id\": \"t2\", \"objective\": \"Unit tests of the User type\", \"files\": [\"test/user.test.ts\"], \"depends_on\": [\"t1\"]}]}",
+  "```",
+  "```json",
+  "{\"actions\": [{\"action\": \"validate_task\", \"task_id\": \"t1\", \"approved\": true, \"notes\": \"tests pass\"}, {\"action\": \"validate_task\", \"task_id\": \"t2\", \"approved\": false, \"notes\": \"the test fails\"}, {\"action\": \"dispatch_worker\", \"task_id\": \"t2\", \"objective\": \"Fix the failing assertion\"}]}",
+  "```",
+  "create_todo tasks need id, objective, files (1 or 2 paths) and depends_on, and may add context. dispatch_worker needs task_id and objective, and may add context_summary. validate_task needs task_id and approved, and may add notes.",
+  "answer_directly needs answer: use it only for a purely informative question that changes nothing in the project.",
+  "The result of your actions arrives at the start of the next message. A reply without a JSON action does nothing.",
+];
 
 const WORKER_PROMPT = [
   "You are a worker: you complete exactly one micro-task of a larger plan, with full tools (read, edit, shell).",
@@ -165,12 +340,45 @@ export class AgentRun {
   private current: ProviderSessionHandle | undefined;
   private wake: (() => void) | undefined;
   private maxParallel = 1;
+  /** The model's context window as the server reports it. */
+  private window: number | undefined;
+  /** The orchestrator session's turns, live state and context use. */
+  private monitor: TurnMonitor = this.newMonitor();
+  private livePublish: ReturnType<typeof setTimeout> | undefined;
+  /** Read-only tool calls made before the Todo exists. */
+  private explorationCalls = 0;
+  /** The answer to a purely informative request, given through answer_directly. */
+  private directAnswer: string | undefined;
+
+  /** Set when the run continues the saved state of an interrupted one. */
+  private readonly resumed: boolean;
+  /** Plans locked so far: tasks planned in a turn start only once that turn ends. */
+  private planRound = 0;
 
   constructor(
     private readonly host: AgentRunHost,
     private readonly request: string,
     private readonly context?: string,
-  ) {}
+    saved?: Pick<AgentRunState, "tasks" | "briefs">,
+  ) {
+    this.resumed = saved !== undefined && saved.tasks.length > 0;
+    for (const task of saved?.tasks ?? []) {
+      const restored: AgentTask = { ...task, depends_on: [...task.depends_on], files: [...task.files] };
+      if (restored.status === "in_progress") {
+        if (restored.report === undefined) {
+          // Its worker was cut off: the attempt does not count and the task starts again.
+          restored.status = "pending";
+          restored.attempts = Math.max(0, restored.attempts - 1);
+          this.activity.push({ source: "worker", task_id: restored.id, text: "interrupted: restarting" });
+        } else {
+          this.reported.push(restored.id);
+        }
+      }
+      this.tasks.push(restored);
+    }
+    for (const [id, brief] of Object.entries(saved?.briefs ?? {})) this.briefs.set(id, { ...brief });
+    if (this.tasks.some((task) => task.status !== "planned")) this.planRound = 1;
+  }
 
   snapshot(): AgentRunSnapshot {
     return {
@@ -178,7 +386,12 @@ export class AgentRun {
       tasks: this.tasks.map((task) => ({ ...task, depends_on: [...task.depends_on], files: [...task.files] })),
       active_task_ids: [...this.running.keys()],
       max_parallel: this.maxParallel,
+      plan_round: this.planRound,
       activity: this.activity.map((line) => ({ ...line })),
+      live: [
+        ...(this.monitor.active ? [this.monitor.live()] : []),
+        ...[...this.running].flatMap(([id, worker]) => (worker.monitor?.active ? [worker.monitor.live(id)] : [])),
+      ],
       ...(this.summary ? { summary: this.summary } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
@@ -187,17 +400,24 @@ export class AgentRun {
   async cancel(): Promise<void> {
     this.cancelled = true;
     this.wakeUp();
+    // A runtime that never answers the abort must not hold the run: its turns end now.
+    const stop: TurnStop = { kind: "cancelled", message: "cancelled" };
+    this.monitor.stop?.(stop);
+    for (const worker of this.running.values()) worker.monitor?.stop?.(stop);
     const handles = [this.current, ...[...this.running.values()].map((worker) => worker.handle)]
       .filter((handle): handle is ProviderSessionHandle => handle !== undefined);
-    await Promise.all(handles.map((handle) => handle.abort()));
+    await abortWithin(handles);
   }
 
   async run(): Promise<AgentRunOutcome> {
     let incomplete: string | undefined;
     try {
       this.maxParallel = await this.host.maxParallel();
+      this.window = await this.host.contextWindow().catch(() => undefined);
+      this.monitor = this.newMonitor();
       this.publish();
       if (this.cancelled) return this.end("cancelled");
+      this.schedule();
       incomplete = await this.orchestrate();
     } catch (error) {
       return this.end("failed", errorMessage(error));
@@ -217,48 +437,70 @@ export class AgentRun {
 
   /** Drive the orchestrator; returns why the plan stopped short, or undefined once it is complete. */
   private async orchestrate(): Promise<string | undefined> {
-    const handle = await this.host.open({
-      role: "orchestrator",
-      systemMessage: orchestratorPrompt(this.maxParallel),
-      tools: this.orchestratorTools(),
-      availableTools: [...ORCHESTRATOR_TOOLS],
-      onPermission: (request) => (stringField(request, "kind") === "read"
-        ? this.host.settlePermission(request)
-        : Promise.resolve({ kind: "reject", feedback: "The orchestrator is read-only: plan a task for this." })),
-      hooks: {
-        onPreToolUse: ({ toolName }) => ((ORCHESTRATOR_TOOLS as readonly string[]).includes(toolName)
-          ? undefined
-          : { permissionDecision: "deny", permissionDecisionReason: "The orchestrator is read-only: plan a task for this." }),
-        onPostToolUse: () => ({ additionalContext: this.todoState() }),
-      },
-    });
+    let protocol: OrchestratorProtocol = "tools";
+    if (this.allValidated()) return undefined;
+    let handle = await this.openOrchestrator(protocol);
     try {
       let message = this.firstMessage();
+      let sessionTurns = 0;
       let idleTurns = 0;
+      let recoveries = 0;
       for (let turn = 1; turn <= AGENT_LIMITS.orchestratorTurns; turn += 1) {
+        if (this.monitor.ratio >= AGENT_LIMITS.orchestratorContextRatio) {
+          this.addActivity({ source: "orchestrator", text: `context ${Math.round(this.monitor.ratio * 100)}% full: continuing in a fresh session` });
+          await disconnect(handle);
+          handle = await this.openOrchestrator(protocol);
+          message = this.resumeMessage(message);
+          sessionTurns = 0;
+        }
         this.progressed = false;
-        this.setPhase(this.tasks.length === 0 ? "planning" : "validating");
+        this.setPhase(this.tasks.length === 0 || this.planning() ? "planning" : "validating");
         const result = await this.orchestratorTurn(handle, `${message}\n\n${this.todoState()}`);
+        sessionTurns += 1;
         if (this.cancelled) return undefined;
-        if (result.error) throw new Error(`orchestrator: ${result.error}`);
+        const actions = protocol === "text" ? this.applyTextActions(result.text) : undefined;
+        const silent = !result.text.trim() && result.toolCalls === 0 && !this.progressed;
+        // A turn stopped for its context, its endless reasoning or its silence is retried in a fresh session.
+        const halted = result.stopped && result.stopped.kind !== "tools" ? result.stopped : undefined;
+        if (result.error || halted || silent) {
+          const reason = result.error ?? halted?.message ?? "the model returned no response";
+          recoveries += 1;
+          if (recoveries > AGENT_LIMITS.orchestratorRecoveries) throw new Error(`orchestrator: ${reason}`);
+          // A fresh session that answers nothing has its tool calls dropped by the server.
+          if (sessionTurns === 1 && !halted) protocol = "text";
+          this.addActivity({ source: "orchestrator", text: `${reason}: retrying in a fresh session${protocol === "text" ? " with JSON actions" : ""}` });
+          await disconnect(handle);
+          handle = await this.openOrchestrator(protocol);
+          message = this.resumeMessage(message, halted);
+          sessionTurns = 0;
+          continue;
+        }
+        recoveries = 0;
+        // Workers start only from a finished plan: what this turn planned is locked now.
+        this.lockPlan();
         if (this.allValidated()) return undefined;
-        if (this.tasks.length === 0 && !this.progressed && result.text.trim()) {
-          // A question: the orchestrator answered it without planning.
-          this.summary = result.text.trim();
+        if (this.directAnswer !== undefined && this.tasks.length === 0) {
+          this.summary = this.directAnswer;
           this.host.emitText(this.summary);
           return undefined;
         }
+        const feedback = actions ? `${actions}\n\n` : "";
         const stuck = this.tasks.find((task) => task.status === "failed" && task.attempts >= AGENT_LIMITS.attemptsPerTask);
         if (stuck) return `task ${stuck.id} failed ${stuck.attempts} times`;
         if (this.running.size > 0 || this.reported.length > 0) {
           idleTurns = 0;
-          message = await this.nextReports();
+          message = feedback + await this.nextReports();
           if (this.cancelled) return undefined;
           continue;
         }
         idleTurns = this.progressed ? 0 : idleTurns + 1;
-        if (idleTurns >= AGENT_LIMITS.idleTurns) return `the orchestrator made no progress for ${idleTurns} turns`;
-        message = this.nudge();
+        if (idleTurns >= AGENT_LIMITS.idleTurns) {
+          return this.tasks.length === 0
+            ? `the orchestrator never created the Todo (no progress for ${idleTurns} turns)`
+            : `the orchestrator made no progress for ${idleTurns} turns`;
+        }
+        // A reply that only announces the work never ends the run: the orchestrator is sent back to act.
+        message = feedback + this.nudge(result.text);
       }
       return `the orchestrator reached its limit of ${AGENT_LIMITS.orchestratorTurns} turns`;
     } finally {
@@ -267,11 +509,90 @@ export class AgentRun {
     }
   }
 
+  private openOrchestrator(protocol: OrchestratorProtocol): Promise<ProviderSessionHandle> {
+    this.monitor = this.newMonitor();
+    const systemMessage = orchestratorPrompt(this.maxParallel, protocol);
+    if (protocol === "text") {
+      return this.host.open({
+        role: "orchestrator",
+        systemMessage,
+        tools: [],
+        availableTools: [],
+        onPermission: () => Promise.resolve({ kind: "reject", feedback: "The orchestrator acts through JSON actions only." }),
+        hooks: {},
+      });
+    }
+    return this.host.open({
+      role: "orchestrator",
+      systemMessage,
+      tools: this.orchestratorTools(),
+      availableTools: [...ORCHESTRATOR_TOOLS],
+      onPermission: (request) => (stringField(request, "kind") === "read"
+        ? this.host.settlePermission(request)
+        : Promise.resolve({ kind: "reject", feedback: "The orchestrator is read-only: plan a task for this." })),
+      hooks: {
+        onPreToolUse: ({ toolName }) => {
+          if (!(ORCHESTRATOR_TOOLS as readonly string[]).includes(toolName)) {
+            return { permissionDecision: "deny", permissionDecisionReason: "The orchestrator is read-only: plan a task for this." };
+          }
+          if (PLANNING_TOOLS.includes(toolName) || this.tasks.length > 0) return undefined;
+          this.explorationCalls += 1;
+          if (this.explorationCalls <= AGENT_LIMITS.explorationToolCalls) return undefined;
+          return {
+            permissionDecision: "deny",
+            permissionDecisionReason: `Exploration budget spent (${AGENT_LIMITS.explorationToolCalls} reads). Call create_todo now with what you know; the workers read the details themselves.`,
+          };
+        },
+        onPostToolUse: () => ({ additionalContext: this.todoState() }),
+      },
+    });
+  }
+
+  /** `message` for an orchestrator session that has not seen the request yet, after the turn `halted` stopped. */
+  private resumeMessage(message: string, halted?: TurnStop): string {
+    const warning = halted?.kind === "context"
+      ? "SYSTEM: the previous session ran out of context and was replaced by this one. Keep your reasoning short."
+      : halted ? `SYSTEM: your previous attempt was stopped (${halted.message}). Keep your reasoning short and act now with a tool call.` : "";
+    if (message.includes("<user_request>")) return [warning, message].filter(Boolean).join("\n");
+    return [
+      warning,
+      "<user_request>",
+      this.request,
+      "</user_request>",
+      "You continue this run in a fresh session: the <todo_state> at the end of this message is the plan so far.",
+      "",
+      message,
+    ].filter((line, index) => index > 0 || line).join("\n");
+  }
+
+  /**
+   * Run the JSON actions of a text-protocol reply through the same handlers as the tools.
+   * Returns their results for the next message, or undefined when the reply holds no action.
+   */
+  private applyTextActions(text: string): string | undefined {
+    const parsed = parseActions(text);
+    if (parsed === undefined) return undefined;
+    if (typeof parsed === "string") return `Action error: ${parsed}`;
+    return parsed.map((action) => {
+      const name = stringField(action, "action") ?? "";
+      const result = name === "create_todo"
+        ? this.createTodo(action)
+        : name === "dispatch_worker"
+          ? this.dispatchWorker(action)
+          : name === "answer_directly"
+            ? this.answerDirectly(action)
+            : this.validateTask(action);
+      return `${name}: ${result.textResultForLlm}`;
+    }).join("\n");
+  }
+
   private async orchestratorTurn(handle: ProviderSessionHandle, prompt: string): Promise<TurnResult> {
     let toolCalls = 0;
     this.current = handle;
+    const monitor = this.monitor;
+    const budget = outputBudget(this.window);
     try {
-      return await runTurn(handle, prompt, (type, data) => {
+      return await runTurn(handle, prompt, monitor, (type, data) => {
         if (type === "assistant.message") {
           const content = stringField(data, "content")?.trim();
           if (content) this.addActivity({ source: "orchestrator", text: content });
@@ -281,8 +602,14 @@ export class AgentRun {
           if (!PLANNING_TOOLS.includes(name)) {
             this.addActivity({ source: "orchestrator", text: `→ ${describeTool(name, data.arguments)}` });
           }
-          if (toolCalls > AGENT_LIMITS.orchestratorToolCalls) void handle.abort();
+          if (toolCalls > AGENT_LIMITS.orchestratorToolCalls) return { kind: "tools", message: `more than ${AGENT_LIMITS.orchestratorToolCalls} tool calls in one turn` };
         }
+        if (monitor.ratio >= AGENT_LIMITS.orchestratorContextStopRatio) {
+          return { kind: "context", message: `context ${Math.round(monitor.ratio * 100)}% full` };
+        }
+        return monitor.outputChars > budget
+          ? { kind: "output", message: `${monitor.outputChars} characters of reasoning without acting` }
+          : undefined;
       });
     } finally {
       this.current = undefined;
@@ -290,12 +617,23 @@ export class AgentRun {
   }
 
   private firstMessage(): string {
+    if (this.resumed) {
+      return [
+        this.context ?? "",
+        "<user_request>",
+        this.request,
+        "</user_request>",
+        "This run was interrupted and now resumes: the <todo_state> at the end of this message is the plan so far.",
+        "VALIDATED tasks are done. Do not create the Todo again; ready tasks restart automatically once your turn ends.",
+        "Validate the reported tasks, dispatch the FAILED ones again, and add a task with create_todo only if the plan misses one.",
+      ].filter(Boolean).join("\n");
+    }
     return [
       this.context ?? "",
       "<user_request>",
       this.request,
       "</user_request>",
-      "Plan this request with create_todo as micro-tasks with their files and dependencies. If it is only a question, answer it directly.",
+      "Plan this request with create_todo as micro-tasks with their files and dependencies, in this turn: do not announce the plan, create it. Only a purely informative question goes to answer_directly.",
     ].filter(Boolean).join("\n");
   }
 
@@ -309,11 +647,13 @@ export class AgentRun {
     }
     const ids = this.reported.splice(0);
     if (ids.length === 0) return this.nudge();
+    // Reports arriving together share a third of a small window, so the batch never fills it alone.
+    const share = this.window ? Math.max(800, Math.floor((this.window * CHARS_PER_TOKEN) / 3 / ids.length)) : undefined;
     const reports = ids.flatMap((id) => {
       const task = this.tasks.find((entry) => entry.id === id);
       return task?.report === undefined ? [] : [
         `<worker_report task="${task.id}" attempt="${task.attempts}">`,
-        task.report,
+        share ? clip(task.report, share) : task.report,
         "</worker_report>",
       ];
     });
@@ -323,8 +663,16 @@ export class AgentRun {
     ].join("\n");
   }
 
-  private nudge(): string {
-    if (this.tasks.length === 0) return "You have not created the Todo yet. Call create_todo now, or answer directly if the request needs no change.";
+  private nudge(reply = ""): string {
+    if (this.tasks.length === 0) {
+      return [
+        "SYSTEM: the run is not finished. No Todo exists, so no worker has started and nothing was changed.",
+        reply.trim() ? "Your last reply only announced or described the work: announcing it does nothing." : "",
+        this.explorationCalls >= AGENT_LIMITS.explorationToolCalls ? "Your exploration budget is spent: do not read more files." : "",
+        "Call create_todo now, in this turn, with the micro-tasks of the request (their files and depends_on). Do not ask for confirmation and do not describe the plan in text.",
+        "Only if the request is a purely informative question that changes nothing, call answer_directly instead.",
+      ].filter(Boolean).join("\n");
+    }
     const awaiting = this.tasks.filter((task) => task.status === "in_progress" && !this.running.has(task.id)).map((task) => task.id);
     if (awaiting.length > 0) return `Reports waiting for validation: ${awaiting.join(", ")}. Call validate_task for each.`;
     const retry = this.tasks.find((task) => task.status === "failed" && task.attempts < AGENT_LIMITS.attemptsPerTask);
@@ -344,7 +692,7 @@ export class AgentRun {
     return [
       {
         name: "create_todo",
-        description: `Create the Todo of micro-tasks (or add tasks to it). One task = one file or one unit responsibility, owning at most ${AGENT_LIMITS.filesPerTask} files. Ready tasks start automatically.`,
+        description: `Add micro-tasks to the plan. One task = one file or one unit responsibility, owning at most ${AGENT_LIMITS.filesPerTask} files. Tasks stay PLANNED until your turn ends; then the plan is locked and ready tasks start automatically.`,
         parameters: {
           type: "object",
           properties: {
@@ -408,12 +756,35 @@ export class AgentRun {
         skipPermission: true,
         handler: (args) => this.validateTask(args),
       },
+      {
+        name: "answer_directly",
+        description: "Answer a purely informative question that needs no change to the project, and end the run. Never use it for work to do: plan that with create_todo.",
+        parameters: {
+          type: "object",
+          properties: { answer: { type: "string", description: "The complete answer for the user." } },
+          required: ["answer"],
+        },
+        skipPermission: true,
+        handler: (args) => this.answerDirectly(args),
+      },
     ];
+  }
+
+  private answerDirectly(args: unknown): AgentToolResult {
+    if (this.tasks.length > 0) return failure("a Todo exists: continue the plan instead of answering directly.");
+    const answer = stringField(asRecordOrNull(args) ?? {}, "answer")?.trim();
+    if (!answer) return failure("answer must be the complete answer for the user.");
+    this.directAnswer = answer;
+    this.progressed = true;
+    return success("Answer recorded: end your turn now.");
   }
 
   private createTodo(args: unknown): AgentToolResult {
     const entries = asRecordOrNull(args)?.tasks;
     if (!Array.isArray(entries) || entries.length === 0) return failure("tasks must be a non-empty array.");
+    if (this.planRound >= AGENT_LIMITS.planRounds) {
+      return failure(`the plan was already extended ${AGENT_LIMITS.planRounds} times: finish it with the tasks it has (validate_task, dispatch_worker).`);
+    }
     const added: AgentTask[] = [];
     const contexts = new Map<string, string>();
     const byId = new Map(this.tasks.map((task) => [task.id, task]));
@@ -433,7 +804,7 @@ export class AgentRun {
       if (!dependsOn) return failure(`task ${id} needs depends_on: the ids of its prerequisite tasks, or [] when it has none.`);
       const unknown = dependsOn.find((dependency) => !byId.has(dependency));
       if (unknown) return failure(`task ${id} depends on unknown task ${unknown}; list dependencies before the tasks that need them.`);
-      const task: AgentTask = { id, objective, depends_on: [...new Set(dependsOn)], files: unique, status: "pending", attempts: 0 };
+      const task: AgentTask = { id, objective, depends_on: [...new Set(dependsOn)], files: unique, status: "planned", attempts: 0 };
       const required = ancestors(task, byId);
       const clash = [...byId.values()].find((other) => !required.has(other.id) && other.files.some((file) => unique.includes(file)));
       if (clash) {
@@ -448,12 +819,16 @@ export class AgentRun {
     if (this.tasks.length + added.length > AGENT_LIMITS.tasks) {
       return failure(`the Todo is limited to ${AGENT_LIMITS.tasks} tasks; plan the next part once these are validated.`);
     }
-    this.tasks.push(...added);
     for (const [id, context] of contexts) this.briefs.set(id, { context });
     this.progressed = true;
-    this.schedule();
-    this.publish();
-    return success(`Todo updated. Ready tasks are starting, up to ${this.maxParallel} at once; their reports arrive as they finish.\n${this.todoState()}`);
+    this.phase = "planning";
+    // Each task shows up on its own, as the plan is written.
+    for (const task of added) {
+      this.tasks.push(task);
+      const deps = task.depends_on.length > 0 ? ` (after ${task.depends_on.join(", ")})` : "";
+      this.addActivity({ source: "orchestrator", text: `planned ${task.id}: ${task.objective}${deps}` });
+    }
+    return success(`Planned ${added.map((task) => task.id).join(", ")}. Add any missing task now; when the plan is complete, end your turn: it is locked and the ready tasks start, up to ${this.maxParallel} at once.\n${this.todoState()}`);
   }
 
   private dispatchWorker(args: unknown): AgentToolResult {
@@ -472,12 +847,16 @@ export class AgentRun {
       ...(objective ? { objective } : previous?.objective ? { objective: previous.objective } : {}),
       context: context || previous?.context || "",
     });
-    task.status = "pending";
+    if (task.status !== "planned") task.status = "pending";
     this.progressed = true;
     this.schedule();
     this.publish();
-    if (this.running.has(task.id)) return success(`Worker started on task ${task.id}. Its report arrives in a later message.`);
     const unmet = this.unmetDependencies(task);
+    if (this.planning()) {
+      const after = unmet.length > 0 ? `, then starts once ${unmet.join(", ")} are VALIDATED` : "";
+      return success(`Task ${task.id} is queued: the plan is locked when your turn ends${after}.`);
+    }
+    if (this.running.has(task.id)) return success(`Worker started on task ${task.id}. Its report arrives in a later message.`);
     return success(unmet.length > 0
       ? `Task ${task.id} is queued: it starts once ${unmet.join(", ")} are VALIDATED.`
       : `Task ${task.id} is queued: all ${this.maxParallel} worker slots are busy; it starts when one frees up.`);
@@ -521,7 +900,9 @@ export class AgentRun {
     const validated = this.tasks.filter((task) => task.status === "validated").length;
     const lines = this.tasks.map((task) => {
       const unmet = this.unmetDependencies(task);
-      const status = task.status === "in_progress"
+      const status = task.status === "planned"
+        ? "PLANNED (starts once your turn ends)"
+        : task.status === "in_progress"
         ? this.running.has(task.id) ? "IN_PROGRESS (worker running)" : "IN_PROGRESS (report awaiting validation)"
         : task.status === "pending" && unmet.length > 0 ? `PENDING (waits for ${unmet.join(", ")})` : task.status.toUpperCase();
       const deps = task.depends_on.length > 0 ? ` (after ${task.depends_on.join(", ")})` : "";
@@ -533,7 +914,7 @@ export class AgentRun {
       "<todo_state>",
       this.tasks.length === 0
         ? "No Todo yet."
-        : `Tasks: ${validated}/${this.tasks.length} validated · workers running: ${this.running.size}/${this.maxParallel}`,
+        : `Tasks: ${validated}/${this.tasks.length} validated · workers running: ${this.running.size}/${this.maxParallel} · ${this.planning() ? "planning in progress: nothing starts before your turn ends" : `plan locked (round ${this.planRound})`}`,
       ...lines,
       "</todo_state>",
     ].join("\n");
@@ -541,9 +922,30 @@ export class AgentRun {
 
   // --- Scheduler and workers ---------------------------------------------------------------
 
+  /** Whether the orchestrator's current turn is still writing the plan. */
+  private planning(): boolean {
+    return this.tasks.some((task) => task.status === "planned");
+  }
+
+  /** Lock what the last orchestrator turn planned, then start the ready tasks. */
+  private lockPlan(): void {
+    const planned = this.tasks.filter((task) => task.status === "planned");
+    if (planned.length > 0) {
+      for (const task of planned) task.status = "pending";
+      this.planRound += 1;
+      const ready = this.tasks.filter((task) => task.status === "pending" && this.unmetDependencies(task).length === 0).length;
+      this.addActivity({
+        source: "orchestrator",
+        text: `plan round ${this.planRound}/${AGENT_LIMITS.planRounds} locked: ${planned.length} new tasks, ${this.tasks.length} in total, ${ready} ready`,
+      });
+    }
+    this.schedule();
+    this.publish();
+  }
+
   /** Start every PENDING task whose dependencies are VALIDATED, while worker slots are free. */
   private schedule(): void {
-    if (this.stopping || this.cancelled) return;
+    if (this.stopping || this.cancelled || this.planning()) return;
     for (const task of this.tasks) {
       if (this.running.size >= this.maxParallel) return;
       if (task.status === "pending" && this.unmetDependencies(task).length === 0) this.startWorker(task);
@@ -576,8 +978,10 @@ export class AgentRun {
     this.addActivity({ source: "worker", task_id: task.id, text: `started: ${objective}` });
     const touched = new Set(task.files);
     const streamed = new Set<string>();
+    const monitor = this.newMonitor();
+    const budget = outputBudget(this.window);
     let toolCalls = 0;
-    let stopped = false;
+    let warned = false;
     let result: TurnResult;
     try {
       const handle = await this.host.open({
@@ -589,11 +993,18 @@ export class AgentRun {
           onPreToolUse: () => (toolCalls >= AGENT_LIMITS.workerToolCalls
             ? { permissionDecision: "deny", permissionDecisionReason: "Tool call limit reached: stop now and write your report." }
             : undefined),
+          onPostToolUse: () => {
+            if (warned || monitor.ratio < AGENT_LIMITS.workerContextWarnRatio) return undefined;
+            warned = true;
+            this.addActivity({ source: "worker", task_id: task.id, text: `context ${Math.round(monitor.ratio * 100)}% full: asked to finish` });
+            return { additionalContext: `Your context is ${Math.round(monitor.ratio * 100)}% full: read nothing more, finish the change you are making and write your report now.` };
+          },
         },
       });
       worker.handle = handle;
+      worker.monitor = monitor;
       try {
-        result = this.stopping ? { text: "", aborted: true } : await runTurn(handle, prompt, (type, data) => {
+        result = this.stopping ? { text: "", aborted: true, toolCalls: 0 } : await runTurn(handle, prompt, monitor, (type, data) => {
           if (type === "tool.execution_start") {
             toolCalls += 1;
             const name = stringField(data, "toolName") ?? "tool";
@@ -601,9 +1012,8 @@ export class AgentRun {
             this.addActivity({ source: "worker", task_id: task.id, text: `→ ${describeTool(name, data.arguments)}` });
             const toolCall = providerToolCall(data);
             if (toolCall) history({ kind: "tool_call", tool_call: toolCall });
-            if (toolCalls > AGENT_LIMITS.workerToolCalls + AGENT_LIMITS.workerAbortGrace && !stopped) {
-              stopped = true;
-              void handle.abort();
+            if (toolCalls > AGENT_LIMITS.workerToolCalls + AGENT_LIMITS.workerAbortGrace) {
+              return { kind: "tools", message: `stopped after ${toolCalls} tool calls (limit ${AGENT_LIMITS.workerToolCalls})` };
             }
           } else if (type === "tool.execution_complete") {
             const update = providerToolCallUpdate(data, WORKER_TOOL_OUTPUT_CHARS);
@@ -632,13 +1042,19 @@ export class AgentRun {
           } else if (type === "session.error") {
             history({ kind: "error", message: stringField(data, "message") ?? "the provider reported an error" });
           }
+          if (monitor.ratio >= AGENT_LIMITS.workerContextStopRatio) {
+            return { kind: "context", message: `stopped with its context ${Math.round(monitor.ratio * 100)}% full` };
+          }
+          return monitor.outputChars > budget
+            ? { kind: "output", message: `stopped after ${monitor.outputChars} characters of reasoning without acting` }
+            : undefined;
         });
       } finally {
         worker.handle = undefined;
         await disconnect(handle);
       }
     } catch (error) {
-      result = { text: "", error: errorMessage(error), aborted: false };
+      result = { text: "", error: errorMessage(error), aborted: false, toolCalls: 0 };
     }
     const diff = this.stopping ? "" : await this.host.diff([...touched]).catch(() => "");
     if (this.stopping) {
@@ -647,8 +1063,8 @@ export class AgentRun {
       history({ kind: "error", message: "The run stopped before this worker finished." });
       return;
     }
-    const header = stopped
-      ? `The worker was stopped after ${toolCalls} tool calls (limit ${AGENT_LIMITS.workerToolCalls}).`
+    const header = result.stopped && result.stopped.kind !== "cancelled"
+      ? `The worker was ${result.stopped.message}.`
       : result.error
         ? `The worker failed: ${result.error}`
         : result.aborted ? "The worker was interrupted." : "";
@@ -684,7 +1100,9 @@ export class AgentRun {
     this.stopping = true;
     this.wakeUp();
     const workers = [...this.running.values()];
-    await Promise.all(workers.map((worker) => worker.handle?.abort().catch(() => undefined)));
+    const stop: TurnStop = { kind: "cancelled", message: "the run stopped" };
+    for (const worker of workers) worker.monitor?.stop?.(stop);
+    await abortWithin(workers.flatMap((worker) => (worker.handle ? [worker.handle] : [])));
     await Promise.allSettled(workers.map((worker) => worker.done));
   }
 
@@ -722,9 +1140,10 @@ export class AgentRun {
     ].join("\n");
     const streamed = new Set<string>();
     this.current = handle;
+    this.monitor = this.newMonitor();
     let result: TurnResult;
     try {
-      result = await runTurn(handle, prompt, (type, data) => {
+      result = await runTurn(handle, prompt, this.monitor, (type, data) => {
         const messageId = stringField(data, "messageId");
         if (type === "assistant.message_delta") {
           const text = stringField(data, "deltaContent");
@@ -740,19 +1159,46 @@ export class AgentRun {
           this.host.emitText(content);
           this.publish();
         }
+        return undefined;
       });
     } finally {
       this.current = undefined;
       await disconnect(handle);
     }
-    if (result.error) throw new Error(`summary: ${result.error}`);
+    if (result.error) this.addActivity({ source: "orchestrator", text: `summary: ${result.error}` });
+    if (!this.summary.trim()) {
+      // A model that answers nothing still leaves the user an account of the run.
+      this.summary = this.fallbackSummary(incomplete);
+      this.host.emitText(this.summary);
+      this.publish();
+    }
+  }
+
+  private fallbackSummary(incomplete: string | undefined): string {
+    const validated = this.tasks.filter((task) => task.status === "validated").length;
+    return [
+      `${validated}/${this.tasks.length} tasks validated${incomplete ? ` (the run stopped: ${incomplete})` : ""}. The model wrote no summary; the tasks were:`,
+      ...this.tasks.map((task) => `- ${task.id} [${task.status.toUpperCase()}] ${task.objective} (${task.files.join(", ")})`),
+    ].join("\n");
   }
 
   // --- State -------------------------------------------------------------------------------
 
+  /** Apply a new worker limit to the running plan: a higher one starts ready tasks now. */
+  setMaxParallel(limit: number): void {
+    if (limit === this.maxParallel || this.phase === "done" || this.phase === "failed" || this.phase === "cancelled") return;
+    this.maxParallel = limit;
+    this.addActivity({ source: "orchestrator", text: `max parallel agents set to ${limit}` });
+    this.schedule();
+    this.publish();
+  }
+
   private end(phase: AgentRunPhase, error?: string): AgentRunOutcome {
+    clearTimeout(this.livePublish);
+    this.livePublish = undefined;
     this.error = error;
     this.setPhase(phase);
+    if (this.tasks.length > 0) this.host.persist(phase === "done" ? undefined : this.state("interrupted"));
     return { cancelled: phase === "cancelled", ...(phase === "failed" && error ? { error } : {}) };
   }
 
@@ -769,8 +1215,37 @@ export class AgentRun {
     this.publish();
   }
 
+  private newMonitor(): TurnMonitor {
+    return new TurnMonitor(this.window, () => this.liveChanged());
+  }
+
+  /** Publish live progress at most every LIVE_PUBLISH_MS: reasoning streams in many small chunks. */
+  private liveChanged(): void {
+    if (this.livePublish !== undefined) return;
+    this.livePublish = setTimeout(() => {
+      this.livePublish = undefined;
+      this.publish();
+    }, LIVE_PUBLISH_MS);
+    this.livePublish.unref();
+  }
+
   private publish(): void {
+    const monitors = [this.monitor, ...[...this.running.values()].map((worker) => worker.monitor)]
+      .filter((monitor): monitor is TurnMonitor => monitor?.measured === true);
+    if (monitors.length > 0) this.host.contextUsage(Math.min(100, Math.round(Math.max(...monitors.map((monitor) => monitor.ratio)) * 100)));
     this.host.publish(this.snapshot());
+    const finished = this.phase === "done" || this.phase === "failed" || this.phase === "cancelled";
+    if (this.tasks.length > 0 && !finished) this.host.persist(this.state("running"));
+  }
+
+  private state(state: AgentRunState["state"]): AgentRunState {
+    return {
+      state,
+      request: this.request,
+      ...(this.context ? { context: this.context } : {}),
+      tasks: this.tasks.map((task) => ({ ...task, depends_on: [...task.depends_on], files: [...task.files] })),
+      briefs: Object.fromEntries([...this.briefs].map(([id, brief]) => [id, { ...brief }])),
+    };
   }
 }
 
@@ -794,36 +1269,85 @@ function normalizePath(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "");
 }
 
-/** Send one prompt and wait until the runtime goes idle. */
+/**
+ * Send one prompt and wait until the runtime goes idle. `observe` sees every event and returns why
+ * the turn must stop, if it must; a turn whose model sends nothing for `stallSeconds` stops too.
+ * A stopped turn ends once the runtime acknowledges the abort, or after a short grace if it never does.
+ */
 function runTurn(
   handle: ProviderSessionHandle,
   prompt: string,
-  observe: (type: string, data: Record<string, unknown>) => void,
+  monitor: TurnMonitor,
+  observe: (type: string, data: Record<string, unknown>) => TurnStop | undefined,
 ): Promise<TurnResult> {
   return new Promise((resolve) => {
     let text = "";
     let error: string | undefined;
+    let toolCalls = 0;
     let settled = false;
+    let stopped: TurnStop | undefined;
+    const result = (aborted: boolean): TurnResult => ({ text, ...(error ? { error } : {}), aborted, toolCalls, ...(stopped ? { stopped } : {}) });
     const settle = (value: TurnResult) => {
       if (settled) return;
       settled = true;
+      clearInterval(watchdog);
       unsubscribe();
+      monitor.end();
       resolve(value);
     };
+    const stop = (reason: TurnStop) => {
+      if (stopped || settled) return;
+      stopped = reason;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const grace = new Promise((done) => {
+        timer = setTimeout(done, reason.kind === "cancelled" ? 0 : ABORT_GRACE_MS);
+      });
+      void Promise.race([handle.abort().catch(() => undefined), grace]).then(() => {
+        clearTimeout(timer);
+        settle(result(true));
+      });
+    };
+    const watchdog = setInterval(() => {
+      const silentFor = Date.now() - monitor.lastEventAt;
+      if (silentFor >= AGENT_LIMITS.stallSeconds * 1000) {
+        stop({ kind: "stall", message: `no answer from the model for ${AGENT_LIMITS.stallSeconds} s` });
+      }
+    }, 1_000);
+    // The watchdog must not keep the process alive on its own.
+    watchdog.unref();
+    monitor.begin();
+    monitor.stop = stop;
     const unsubscribe = handle.on((event) => {
       const data = asRecordOrNull(event.data) ?? {};
-      observe(event.type, data);
+      monitor.observe(event.type, data);
+      const reason = observe(event.type, data);
+      if (reason) stop(reason);
       if (event.type === "assistant.message") {
-        const content = stringField(data, "content");
-        if (content?.trim()) text = content;
+        const content = withoutThinking(stringField(data, "content") ?? "");
+        if (content.trim()) text = content;
+      } else if (event.type === "tool.execution_start") {
+        toolCalls += 1;
       } else if (event.type === "session.error") {
         error = stringField(data, "message") ?? "the provider reported an error";
       } else if (event.type === "session.idle") {
-        settle({ text, ...(error ? { error } : {}), aborted: data.aborted === true });
+        settle(result(data.aborted === true || stopped !== undefined));
       }
     });
-    handle.send({ prompt }).catch((cause: unknown) => settle({ text, error: errorMessage(cause), aborted: false }));
+    handle.send({ prompt }).catch((cause: unknown) => {
+      error = errorMessage(cause);
+      settle(result(false));
+    });
   });
+}
+
+/** Abort `handles`, waiting at most ABORT_GRACE_MS for runtimes that never acknowledge it. */
+async function abortWithin(handles: ProviderSessionHandle[]): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const aborts = Promise.all(handles.map((handle) => handle.abort().catch(() => undefined)));
+  await Promise.race([aborts, new Promise((done) => {
+    timer = setTimeout(done, ABORT_GRACE_MS);
+  })]);
+  clearTimeout(timer);
 }
 
 async function disconnect(handle: ProviderSessionHandle): Promise<void> {
@@ -886,6 +1410,48 @@ function clip(text: string, limit: number): string {
 function oneLine(text: string, limit: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+}
+
+function numberField(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Reply text without the reasoning some local models leave inline. */
+function withoutThinking(text: string): string {
+  return text.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+}
+
+/**
+ * The JSON actions of a text-protocol reply: undefined when it holds none, a message when the
+ * JSON it holds is not a valid action list.
+ */
+function parseActions(text: string): Record<string, unknown>[] | string | undefined {
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((match) => match[1] ?? "");
+  const start = text.search(/[[{]/);
+  const candidates = fenced.length > 0 ? fenced : start >= 0 ? [text.slice(start, Math.max(text.lastIndexOf("}"), text.lastIndexOf("]")) + 1)] : [];
+  if (!candidates.some((candidate) => candidate.includes("\"action\""))) return undefined;
+  const actions: Record<string, unknown>[] = [];
+  for (const candidate of candidates) {
+    let value: unknown;
+    try {
+      value = JSON.parse(candidate);
+    } catch {
+      if (candidate.includes("\"action\"")) return "the JSON block is not valid JSON; send it again.";
+      continue;
+    }
+    const record = asRecordOrNull(value);
+    const list = Array.isArray(value) ? value : Array.isArray(record?.actions) ? record.actions : [value];
+    for (const entry of list) {
+      const action = asRecordOrNull(entry);
+      const name = action ? stringField(action, "action") : undefined;
+      if (!action || !name || !TEXT_ACTIONS.includes(name)) {
+        return `each action needs "action": one of ${TEXT_ACTIONS.join(", ")}.`;
+      }
+      actions.push(action);
+    }
+  }
+  return actions.length > 0 ? actions : undefined;
 }
 
 function stringField(record: Record<string, unknown>, key: string): string | undefined {

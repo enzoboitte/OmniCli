@@ -41,6 +41,7 @@ pub(crate) mod presentation;
 pub(crate) mod providers;
 pub(crate) mod providers_view;
 mod questions;
+pub(crate) mod rewind_view;
 mod service_status_check;
 pub(crate) mod session_picker;
 mod session_runtime;

@@ -23,6 +23,7 @@ pub(crate) mod message_layout;
 mod message_rows;
 mod models;
 mod providers;
+mod rewind;
 mod session_picker;
 pub(crate) mod spinner_verbs;
 pub(crate) mod terminal_output;
@@ -55,6 +56,7 @@ pub fn render_fullscreen_surface(frame: &mut Frame, app: &mut App) {
         SurfaceMode::Fullscreen(FullscreenView::Agents) => agents::render(frame, app),
         SurfaceMode::Fullscreen(FullscreenView::Providers) => providers::render(frame, app),
         SurfaceMode::Fullscreen(FullscreenView::Models) => models::render(frame, app),
+        SurfaceMode::Fullscreen(FullscreenView::Rewind) => rewind::render(frame, app),
         SurfaceMode::Chat => {
             debug_assert!(false, "chat is rendered by the inline terminal session");
         }

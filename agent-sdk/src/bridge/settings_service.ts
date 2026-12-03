@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { Json, SettingDescriptor, SettingsMutation, SettingsScope, SettingsSnapshot, SettingsResult, AvailableModel, AvailableAgent } from "../types.js";
+import { MAX_PARALLEL_AGENTS_SETTING, notifyMaxParallelAgentsChange } from "./agent_settings.js";
 import { isAppSetting, settingsCatalog } from "./settings_catalog.js";
 import { SETTINGS_CATEGORIES } from "./settings_layout.js";
 import { settingLeaf as leaf, validateSettingValue } from "./settings_values.js";
@@ -228,6 +229,7 @@ export async function mutateSetting(cwd: string, mutation: SettingsMutation, mod
     const source = snapshot.sources.find(entry => entry.scope === mutation.scope);
     if (!source) throw new Error("Settings source is unavailable.");
     persistence = await writeTarget(isAppSetting(setting) && appSettingsPath ? appSettingsPath : source.path, setting, mutation);
+    if (setting.id === MAX_PARALLEL_AGENTS_SETTING && persistence === "saved") notifyMaxParallelAgentsChange();
     const refreshed = await inspectSettings(cwd, models, agents, appSettingsPath);
     const notLoaded = !isAppSetting(setting) && mutation.operation === "set" && refreshed.sources.find(source => source.scope === mutation.scope)?.status === NOT_LOADED;
     const error = persistence === "conflict" ? "This value changed since it was displayed. Review the refreshed saved value before retrying."

@@ -2,6 +2,7 @@
 
 use super::super::{App, SystemSeverity, notices, session};
 use crate::agent::events::ClientEvent;
+use crate::app::session_runtime;
 
 pub(super) fn handle(app: &mut App, event: ClientEvent) {
     match event {
@@ -88,8 +89,8 @@ pub(super) fn handle(app: &mut App, event: ClientEvent) {
         ClientEvent::StatusSnapshotReceived { session_id, account } => {
             apply_status_snapshot(app, &session_id, account);
         }
-        ClientEvent::ContextUsageReceived { session_id: _, percentage } => {
-            crate::app::session_runtime::apply_context_usage_snapshot(app, percentage);
+        ClientEvent::ContextUsageReceived { session_id: _, percentage, window_tokens } => {
+            session_runtime::apply_context_usage_snapshot(app, percentage, window_tokens);
         }
         ClientEvent::RewindTargetsReceived { session_id, targets, error } => {
             apply_rewind_targets(app, session_id, targets, error);
@@ -171,6 +172,9 @@ fn apply_rewind_targets(
     app.sdk_inventory.rewind_targets_error = error;
     app.session_picker.reset_turn_navigation();
     crate::app::slash::sync_with_cursor(app);
+    if app.rewind_view.is_some() {
+        app.request_active_surface_repaint();
+    }
 }
 
 fn refresh_session_snapshots(app: &mut App) {

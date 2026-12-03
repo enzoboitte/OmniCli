@@ -169,6 +169,7 @@ impl SessionFixture {
                 preparation: None,
                 was_reading: false,
                 restore_tail: None,
+                replayed_while_reading: false,
             },
             io,
             app,

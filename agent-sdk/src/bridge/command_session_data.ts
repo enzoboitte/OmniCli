@@ -242,6 +242,9 @@ async function getContextUsage(
       rawPercentage === undefined || !Number.isFinite(rawPercentage)
         ? undefined
         : Math.max(0, Math.min(100, Math.round(rawPercentage)));
+    const windowTokens = [usage.rawMaxTokens, usage.maxTokens].find(
+      (value): value is number => typeof value === "number" && value > 0,
+    );
     bridgeLogger.debug({
       target: LOG_TARGETS.APP_SESSION,
       eventName: "context_usage_succeeded",
@@ -270,6 +273,7 @@ async function getContextUsage(
         ...(normalizedPercentage !== undefined
           ? { percentage: normalizedPercentage }
           : {}),
+        ...(windowTokens !== undefined ? { window_tokens: windowTokens } : {}),
       },
       requestId,
     );

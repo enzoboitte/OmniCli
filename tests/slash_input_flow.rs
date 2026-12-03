@@ -23,6 +23,7 @@ const NO_ARGUMENT_COMMANDS: &[&str] = &[
     "/logout",
     "/new-session",
     "/resume",
+    "/model",
 ];
 
 const REQUIRED_ARGUMENT_COMMANDS: &[(&str, &str)] = &[
@@ -33,7 +34,6 @@ const REQUIRED_ARGUMENT_COMMANDS: &[(&str, &str)] = &[
     ("/thinking", "off"),
     ("/ultracode", "status"),
     ("/mode", "plan"),
-    ("/model", "opus"),
     ("/rewind", "user-1 conversation"),
 ];
 
@@ -185,7 +185,7 @@ fn enter_hands_off_only_complete_commands_with_exact_source() {
         ("/thinking off", "/thinking off "),
         ("/ultracode status", "/ultracode status "),
         ("/mode plan", "/mode plan "),
-        ("/model opus", "/model opus "),
+        ("/model opus", "/model opus"),
         ("/rewind user-1 conversation", "/rewind user-1 conversation "),
         ("/clear", "/clear "),
         ("/clear ", "/clear "),
@@ -297,7 +297,7 @@ fn no_match_completion_hands_off_literal_values_and_invalid_suffixes() {
     for (matching, literal) in [
         ("/effort hi", "/effort impossible"),
         ("/mode pl", "/mode manually-supplied-mode"),
-        ("/model op", "/model manually-supplied-model"),
+        ("/mod", "/model manually-supplied-model"),
         ("/docs co", "/docs invalid-topic"),
         ("/help", "/unsupported-command"),
         ("/depl", "/deploy staging --dry-run"),

@@ -323,7 +323,7 @@ fn btw_name_waits_for_free_text_and_one_enter_sends_the_complete_question() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn invalid_arguments_reach_usage_feedback_without_dispatch_or_input_capture() {
-    tokio::task::LocalSet::new().run_until(async {
+    Box::pin(tokio::task::LocalSet::new().run_until(async {
         for (input, guidance, correction) in [
             ("/effort impossible", "/effort", "/effort high"), ("/effort high extra", "/effort", "/effort high"),
             ("/docs invalid-topic", "/docs", "/docs commands"), ("/btw ", "/btw", "/btw corrected question"),
@@ -351,7 +351,7 @@ async fn invalid_arguments_reach_usage_feedback_without_dispatch_or_input_captur
                 }
             }
         }
-    }).await;
+    })).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -550,8 +550,9 @@ async fn pasted_argument_refreshes_suggestions_before_the_next_explicit_submit()
 fn type_text(app: &mut App, text: &str) {
     for ch in text.chars() {
         // Model ordinary keystrokes independently of machine-speed paste
-        // detection; paste suppression is exercised separately above.
+        // detection and the double-Space shortcut; both are exercised separately.
         app.paste.burst = crate::app::paste_burst::PasteBurstDetector::new();
+        app.double_press = None;
         key(app, KeyCode::Char(ch));
     }
 }
@@ -690,7 +691,7 @@ fn escape_prevents_rewind_fetch_until_tab_and_async_targets_do_not_reopen_the_me
         assert!(app.slash.is_visible());
         assert!(commands(&mut rx).is_empty());
         if cached {
-            select_candidate(&mut app, "conversation");
+            select_candidate(&mut app, "both");
         }
         enter(&mut app);
         let sent = commands(&mut rx);
@@ -704,9 +705,10 @@ fn escape_prevents_rewind_fetch_until_tab_and_async_targets_do_not_reopen_the_me
         assert_eq!(
             *restore_mode,
             if cached {
-                crate::agent::types::RewindRestoreMode::Conversation
-            } else {
                 crate::agent::types::RewindRestoreMode::Both
+            } else {
+                // The first, non-destructive choice is the default.
+                crate::agent::types::RewindRestoreMode::Conversation
             }
         );
     }
@@ -1057,6 +1059,8 @@ fn arrows_inspect_agent_tasks_only_from_an_empty_prompt() {
             tasks: vec![task("t1"), task("t2")],
             active_task_ids: Vec::new(),
             max_parallel: 3,
+            plan_round: 1,
+            live: Vec::new(),
             activity: Vec::new(),
             summary: Some("done".to_owned()),
             error: None,
@@ -1093,6 +1097,8 @@ fn enter_opens_a_read_only_worker_inspection_that_esc_and_q_close() {
             tasks: vec![task("t1"), task("t2")],
             active_task_ids: vec!["t1".to_owned(), "t2".to_owned()],
             max_parallel: 3,
+            plan_round: 1,
+            live: Vec::new(),
             activity: Vec::new(),
             summary: None,
             error: None,

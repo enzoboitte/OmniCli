@@ -10,7 +10,7 @@ export interface ExpandedCommand {
   source: "command" | "skill" | "builtin";
 }
 
-function claudeRoots(cwd: string): string[] {
+function claudeRoots(cwd: string, projectOnly = false): string[] {
   const roots: string[] = [];
   const home = path.resolve(homedir());
   let current = path.resolve(cwd);
@@ -20,7 +20,7 @@ function claudeRoots(cwd: string): string[] {
     if (parent === current) break;
     current = parent;
   }
-  roots.push(path.join(home, ".claude"));
+  if (!projectOnly) roots.push(path.join(home, ".claude"));
   return roots;
 }
 
@@ -40,8 +40,9 @@ function readText(file: string): string | undefined {
   }
 }
 
-export function claudeSkillDirectories(cwd: string): string[] {
-  return claudeRoots(cwd).map((root) => path.join(root, "skills")).filter(isDirectory);
+/** Skill roots of the Claude configuration; `projectOnly` leaves out the user's global ones. */
+export function claudeSkillDirectories(cwd: string, projectOnly = false): string[] {
+  return claudeRoots(cwd, projectOnly).map((root) => path.join(root, "skills")).filter(isDirectory);
 }
 
 function stripFrontmatter(text: string): string {
@@ -176,6 +177,8 @@ export function providerCommands(cwd: string): AvailableCommand[] {
   const commands = new Map<string, AvailableCommand>([
     ["compact", { name: "compact", description: "Summarize the conversation to free context", input_hint: "[instructions]", builtin: true }],
     ["context", { name: "context", description: "Show the context usage of the current model", builtin: true }],
+    ["agent-resume", { name: "agent-resume", description: "Resume the interrupted agent-mode run of this project", builtin: true }],
+    ["agent-discard", { name: "agent-discard", description: "Drop the interrupted agent-mode run of this project", builtin: true }],
     ["init", { name: "init", description: "Create a CLAUDE.md file describing the codebase", builtin: true }],
     ["review", { name: "review", description: "Review a pull request", input_hint: "[pr]", builtin: true }],
     ["security-review", { name: "security-review", description: "Security review of the pending changes", builtin: true }],

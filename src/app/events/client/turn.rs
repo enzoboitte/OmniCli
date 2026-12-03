@@ -55,6 +55,7 @@ pub(super) fn handle(app: &mut App, event: ClientEvent) {
                 queued_turn_count,
                 api_error_status,
                 terminal_reason,
+                false,
             );
         }
         ClientEvent::TurnErrorClassified {
@@ -64,6 +65,7 @@ pub(super) fn handle(app: &mut App, event: ClientEvent) {
             queued_turn_count,
             api_error_status,
             terminal_reason,
+            recoverable,
         } => {
             turn::handle_turn_error_event(
                 app,
@@ -72,6 +74,7 @@ pub(super) fn handle(app: &mut App, event: ClientEvent) {
                 queued_turn_count,
                 api_error_status,
                 terminal_reason,
+                recoverable,
             );
         }
         ClientEvent::SlashCommandError { session_id: _, message } => {

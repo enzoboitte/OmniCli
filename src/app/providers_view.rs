@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Full-screen `/providers` view: list the AI providers and add, edit or remove
-//! accounts with the keyboard only. Keys are typed in a masked field and stored in
-//! the OS keychain.
+//! accounts with the keyboard only. Keys are typed in a masked field and saved in
+//! `provider-secrets.json`.
 
 use crate::agent::wire::ProviderKind;
 use crate::app::App;
@@ -69,6 +69,8 @@ pub(crate) struct ProviderForm {
     pub auth: AuthMethod,
     /// A Copilot account already signed in on github.com: saving keeps its token.
     pub signed_in: bool,
+    /// The edited provider already has a saved key: an empty key keeps it.
+    pub key_saved: bool,
 }
 
 impl ProviderForm {
@@ -79,6 +81,7 @@ impl ProviderForm {
             base_url: None,
             account: None,
             auth: providers::offers_account(self.kind).then_some(self.auth),
+            context_window: None,
         }
     }
 
@@ -123,7 +126,9 @@ impl ProviderForm {
 
     /// Saving signs in on github.com first: a Copilot account without its token yet.
     pub(crate) fn needs_github_login(&self) -> bool {
-        self.kind == ProviderKind::GithubCopilot && self.auth == AuthMethod::Account && !self.signed_in
+        self.kind == ProviderKind::GithubCopilot
+            && self.auth == AuthMethod::Account
+            && !self.signed_in
     }
 
     fn toggle_auth(&mut self) {
@@ -141,7 +146,7 @@ impl ProviderForm {
             ProviderKind::LibreChat => "Required: https://<your LibreChat host>/api/agents/v1",
             ProviderKind::OpenAi => "Empty: the OpenAI API",
             ProviderKind::Ollama => "Empty: local Ollama (http://localhost:11434)",
-            ProviderKind::LlamaCpp => "Empty: local llama.cpp server",
+            ProviderKind::LlamaCpp => "Required: http://127.0.0.1:8080/v1 or your server URL",
             ProviderKind::Gemini => "Empty: the Gemini API (OpenAI compatible)",
             ProviderKind::Anthropic => "",
         }
@@ -152,9 +157,8 @@ impl ProviderForm {
     }
 
     pub(crate) fn key_hint(&self) -> String {
-        let stored = self.editing.as_deref().is_some_and(providers::has_secret);
-        match (self.kind, stored, self.saved().secret_use()) {
-            (_, true, _) => "Stored in the keychain. Empty: keep it".to_owned(),
+        match (self.kind, self.key_saved, self.saved().secret_use()) {
+            (_, true, _) => "Saved. Empty: keep it".to_owned(),
             (ProviderKind::GithubCopilot, false, _) => {
                 "Required: gho_, ghp_ or github_pat_ with Copilot access".to_owned()
             }
@@ -183,7 +187,11 @@ pub(crate) enum Screen {
     Form(ProviderForm),
     ConfirmRemove(ProviderForm),
     /// Waiting for the code typed on github.com/login/device.
-    GithubLogin { form: ProviderForm, code: Option<DeviceCode>, attempt: u64 },
+    GithubLogin {
+        form: ProviderForm,
+        code: Option<DeviceCode>,
+        attempt: u64,
+    },
 }
 
 pub(crate) const GITHUB_LOGIN_ACTIONS: [&str; 2] = ["Open the page again", "Cancel"];
@@ -341,7 +349,11 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
             if let Some(row) = rows.get(view.selected) {
                 let saved = load_saved(app).into_iter().find(|p| p.name == row.name);
                 match saved {
-                    Some(provider) => set_screen(view, Screen::Form(edit_form(provider))),
+                    Some(provider) => {
+                        let key_saved =
+                            providers::has_secret(store(app).as_deref(), &provider.name);
+                        set_screen(view, Screen::Form(edit_form(provider, key_saved)));
+                    }
                     None => {
                         view.message = Some((
                             format!(
@@ -378,6 +390,7 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
                     key: String::new(),
                     auth: AuthMethod::Account,
                     signed_in: false,
+                    key_saved: false,
                 };
                 set_screen(view, Screen::Form(form));
             }
@@ -392,16 +405,14 @@ fn activate(app: &mut App, view: &mut ProvidersView) -> bool {
                     form.toggle_auth();
                 }
             }
-            Some(FormRow::Save) if form.needs_github_login() => {
-                match check_name(app, &form) {
-                    Ok(()) => {
-                        let attempt = github_login::start(app);
-                        set_screen(view, Screen::GithubLogin { form, code: None, attempt });
-                        view.message = Some(("Asking GitHub for a login code...".to_owned(), false));
-                    }
-                    Err(error) => view.message = Some((error, true)),
+            Some(FormRow::Save) if form.needs_github_login() => match check_name(app, &form) {
+                Ok(()) => {
+                    let attempt = github_login::start(app);
+                    set_screen(view, Screen::GithubLogin { form, code: None, attempt });
+                    view.message = Some(("Asking GitHub for a login code...".to_owned(), false));
                 }
-            }
+                Err(error) => view.message = Some((error, true)),
+            },
             Some(FormRow::Save) => match save(app, &form) {
                 Ok(message) => {
                     set_screen(view, Screen::List);
@@ -445,12 +456,9 @@ fn on_auth_row(view: &ProvidersView) -> bool {
     matches!(&view.screen, Screen::Form(form) if form.rows().get(view.selected) == Some(&FormRow::Auth))
 }
 
-fn edit_form(provider: SavedProvider) -> ProviderForm {
+fn edit_form(provider: SavedProvider, key_saved: bool) -> ProviderForm {
     let auth = provider.auth.unwrap_or(
-        if provider.kind == ProviderKind::GithubCopilot
-            && provider.account.is_none()
-            && providers::has_secret(&provider.name)
-        {
+        if provider.kind == ProviderKind::GithubCopilot && provider.account.is_none() && key_saved {
             AuthMethod::ApiKey
         } else {
             AuthMethod::Account
@@ -461,7 +469,8 @@ fn edit_form(provider: SavedProvider) -> ProviderForm {
         target: provider.account.or(provider.base_url).unwrap_or_default(),
         signed_in: provider.kind == ProviderKind::GithubCopilot
             && provider.auth == Some(AuthMethod::Account)
-            && providers::has_secret(&provider.name),
+            && key_saved,
+        key_saved,
         editing: Some(provider.name.clone()),
         name: provider.name,
         key: String::new(),
@@ -505,7 +514,8 @@ pub(crate) fn github_login_event(app: &mut App, event: crate::agent::events::Cli
 /// GitHub gave the login code: open the page and show the code.
 fn github_login_code(app: &mut App, attempt: u64, code: DeviceCode) {
     let Some(view) = app.providers_view.as_mut() else { return };
-    if !matches!(&view.screen, Screen::GithubLogin { attempt: current, .. } if *current == attempt) {
+    if !matches!(&view.screen, Screen::GithubLogin { attempt: current, .. } if *current == attempt)
+    {
         return;
     }
     show_code(view, &code);
@@ -541,14 +551,20 @@ fn github_login_finished(app: &mut App, attempt: u64, result: Result<SignedIn, S
     match result {
         Ok(signed_in) => {
             let name = form.name.trim().to_owned();
-            let form = ProviderForm { target: signed_in.login.clone(), signed_in: true, ..form };
-            let outcome = providers::set_secret(&name, &signed_in.token)
+            let form = ProviderForm {
+                target: signed_in.login.clone(),
+                signed_in: true,
+                key_saved: true,
+                ..form
+            };
+            let outcome = providers::set_secret(store(app).as_deref(), &name, &signed_in.token)
                 .map_err(|error| format!("Token not saved: {error}."))
                 .and_then(|()| save(app, &form));
             match outcome {
                 Ok(message) => {
                     set_screen(&mut view, Screen::List);
-                    view.message = Some((format!("Signed in as {}. {message}", signed_in.login), false));
+                    view.message =
+                        Some((format!("Signed in as {}. {message}", signed_in.login), false));
                 }
                 Err(error) => {
                     set_screen(&mut view, Screen::Form(form));
@@ -572,13 +588,16 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
     let rows = form.rows();
     let github_account =
         form.kind == ProviderKind::GithubCopilot && form.auth == AuthMethod::Account;
-    let target = if rows.contains(&FormRow::Target) || github_account {
-        form.target.trim()
-    } else {
-        ""
-    };
+    let target =
+        if rows.contains(&FormRow::Target) || github_account { form.target.trim() } else { "" };
     if target.is_empty() && form.kind == ProviderKind::LibreChat {
         return Err("The Agents API URL of the LibreChat instance is required.".to_owned());
+    }
+    if target.is_empty() && form.kind == ProviderKind::LlamaCpp {
+        return Err(
+            "The URL of the llama.cpp server is required (for example http://127.0.0.1:8080/v1)."
+                .to_owned(),
+        );
     }
     let target = (!target.is_empty()).then(|| target.to_owned());
     let (base_url, account) = if form.kind == ProviderKind::GithubCopilot {
@@ -591,9 +610,17 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
         }
         (target, None)
     };
-    let provider = SavedProvider { name: name.clone(), base_url, account, ..form.saved() };
+    // The form does not edit the context window: an edit keeps the one set in `providers.json`.
+    let context_window = form
+        .editing
+        .as_deref()
+        .and_then(|editing| saved.iter().find(|p| p.name == editing))
+        .and_then(|p| p.context_window);
+    let provider =
+        SavedProvider { name: name.clone(), base_url, account, context_window, ..form.saved() };
     let key = if rows.contains(&FormRow::Key) { form.key.trim() } else { "" };
-    if provider.needs_secret() && key.is_empty() && !providers::has_secret(&name) {
+    if provider.needs_secret() && key.is_empty() && !providers::has_secret(store.as_deref(), &name)
+    {
         return Err(format!("The {} is required.", form.key_label()));
     }
     if form.kind == ProviderKind::Anthropic
@@ -611,9 +638,11 @@ fn save(app: &mut App, form: &ProviderForm) -> Result<String, String> {
     providers::save(store.as_deref(), &saved)
         .map_err(|error| format!("Cannot save the provider: {error}."))?;
     if !key.is_empty() {
-        providers::set_secret(&name, key).map_err(|error| format!("Key not saved: {error}."))?;
+        providers::set_secret(store.as_deref(), &name, key)
+            .map_err(|error| format!("Key not saved: {error}."))?;
     } else if provider.secret_use() == SecretUse::Unused {
-        providers::delete_secret(&name);
+        providers::delete_secret(store.as_deref(), &name)
+            .map_err(|error| format!("Key not deleted: {error}."))?;
     }
     let verb = if form.editing.is_some() { "Updated" } else { "Added" };
     Ok(match reconnect(app) {
@@ -631,7 +660,8 @@ fn remove(app: &mut App, name: &str) -> Result<(), String> {
     saved.remove(index);
     providers::save(store.as_deref(), &saved)
         .map_err(|error| format!("Cannot save the providers: {error}."))?;
-    providers::delete_secret(name);
+    providers::delete_secret(store.as_deref(), name)
+        .map_err(|error| format!("Cannot delete the key: {error}."))?;
     let _ = reconnect(app);
     Ok(())
 }
@@ -658,6 +688,44 @@ mod tests {
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
         }
+    }
+
+    #[test]
+    fn a_llama_cpp_server_is_saved_only_with_its_url() {
+        let home = tempfile::tempdir().expect("config dir");
+        let (mut app, _rx) = app_with_connection();
+        app.global_settings_path = Some(home.path().join("settings.json"));
+        open(&mut app);
+        press(&mut app, KeyCode::Enter);
+        // Kinds: llama.cpp is the seventh.
+        for _ in 0..6 {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        // Name, empty Base URL, optional API key, Save.
+        press(&mut app, KeyCode::Down);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Enter);
+        }
+        assert!(load_saved(&app).is_empty(), "an empty URL has no server to reach");
+        let message = app.providers_view.as_ref().and_then(|view| view.message.clone());
+        assert!(
+            message.clone().is_some_and(|(text, error)| error && text.contains("llama.cpp")),
+            "{message:?}"
+        );
+
+        let Some(Screen::Form(mut form)) =
+            app.providers_view.as_ref().map(|view| view.screen.clone())
+        else {
+            panic!("the form stays open");
+        };
+        assert_eq!(form.kind, ProviderKind::LlamaCpp);
+        form.target = "https://llm.example/v1".to_owned();
+        let saved = save(&mut app, &form).map(|_| load_saved(&app));
+        assert_eq!(
+            saved.ok().and_then(|s| s.first()?.base_url.clone()).as_deref(),
+            Some("https://llm.example/v1")
+        );
     }
 
     #[test]
@@ -690,6 +758,11 @@ mod tests {
             Ok(BridgeCommand::ConfigureProviders { .. })
         ));
 
+        // A context window set by hand in providers.json survives an edit from the form.
+        let mut hand_edited = load_saved(&app);
+        hand_edited[0].context_window = Some(32_768);
+        providers::save(store(&app).as_deref(), &hand_edited).unwrap();
+
         // The saved account is the first row; edit its URL.
         let view = app.providers_view.as_mut().unwrap();
         assert_eq!(view.screen, Screen::List);
@@ -704,6 +777,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
         assert_eq!(load_saved(&app)[0].base_url.as_deref(), Some("http://gpu:11434v2"));
+        assert_eq!(load_saved(&app)[0].context_window, Some(32_768));
 
         // Remove with confirmation: Name, URL, Key, Save, Remove.
         app.providers_view.as_mut().unwrap().selected = 0;
@@ -731,6 +805,7 @@ mod tests {
             key: String::new(),
             auth: AuthMethod::Account,
             signed_in: false,
+            key_saved: false,
         };
         assert!(save(&mut app, &form).unwrap_err().contains("API key"));
         assert!(load_saved(&app).is_empty());
@@ -745,6 +820,7 @@ mod tests {
             key: String::new(),
             auth,
             signed_in: false,
+            key_saved: false,
         }
     }
 

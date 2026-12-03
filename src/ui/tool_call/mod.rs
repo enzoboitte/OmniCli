@@ -42,6 +42,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 // Re-export submodule items used by tests.
 #[cfg(test)]
 use errors::render_failed_tool_text_content;
+pub(crate) use typed::format_duration_seconds;
 
 #[cfg(test)]
 use standard::cap_write_diff_lines;

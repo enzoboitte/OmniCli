@@ -159,7 +159,7 @@ impl App {
                 .map_or(ActivityHeading::Composer, ActivityHeading::Assistant),
             thinking: label == ActivityLabel::Working && self.status == AppStatus::Thinking,
             verb: activity.map_or("Working", |activity| activity.verb),
-            detail: (label == ActivityLabel::Working).then(|| self.activity_detail()).flatten(),
+            detail: (label == ActivityLabel::Working).then(|| self.activity_detail()),
             tip: if label == ActivityLabel::Working && self.config.spinner_tips_enabled_effective()
             {
                 activity.and_then(|activity| activity.tip(now))
@@ -169,20 +169,20 @@ impl App {
         })
     }
 
-    fn activity_detail(&self) -> Option<String> {
+    fn activity_detail(&self) -> String {
         use crate::agent::model::{ToolCallStatus, ToolKind};
         use crate::app::MessageBlock;
         if self.status == AppStatus::Thinking {
-            return Some("thinking".to_owned());
+            return "thinking".to_owned();
         }
         if self.turn.activity.as_ref().is_some_and(|activity| activity.writing_tool_call) {
-            return Some("writing a tool call".to_owned());
+            return "writing a tool call".to_owned();
         }
         // Before any output arrives the model is still reasoning about the request.
         let Some(message) =
             self.active_turn_assistant_idx().and_then(|idx| self.transcript.messages.get(idx))
         else {
-            return Some("thinking".to_owned());
+            return "thinking".to_owned();
         };
         let running = message.blocks.iter().rev().find_map(|block| match block {
             MessageBlock::ToolCall(tool)
@@ -211,11 +211,11 @@ impl App {
                 }
                 _ => format!("using a tool: {}", first_line(&tool.title, 60)),
             };
-            return Some(detail);
+            return detail;
         }
         match message.blocks.last() {
-            Some(MessageBlock::Text(_)) => Some("writing a response".to_owned()),
-            _ => Some("thinking".to_owned()),
+            Some(MessageBlock::Text(_)) => "writing a response".to_owned(),
+            _ => "thinking".to_owned(),
         }
     }
 
