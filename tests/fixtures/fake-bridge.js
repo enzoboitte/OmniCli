@@ -149,6 +149,19 @@ function streamReply(messageUuid) {
     record({ type: 'barrier', name: 'input-acknowledged', message_uuid: messageUuid });
     return;
   }
+  if (SCENARIO === 'tty-prompt') {
+    // A tool the agent runs, such as git asking for credentials, prompts on the
+    // controlling terminal rather than on its piped stdio.
+    let outcome = 'written';
+    try {
+      fs.writeFileSync('/dev/tty', 'TTY_PROMPT Username for https://github.com: \r\n');
+    } catch (error) {
+      outcome = error.code ?? 'failed';
+    }
+    record({ type: 'barrier', name: 'tty-prompt', outcome, message_uuid: messageUuid });
+    send({ event: 'turn_complete', session_id: SESSION, terminal_reason: 'completed', queued_turn_count: 0 });
+    return;
+  }
   if (SCENARIO === 'background-replies') {
     const update = update => send({ event: 'session_update', session_id: SESSION, update });
     const text = text => update({ type: 'agent_message_chunk', content: { type: 'text', text } });

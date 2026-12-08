@@ -31,9 +31,11 @@ export const AGENT_LIMITS = {
   /** Files one micro-task may own. */
   filesPerTask: 2,
   attemptsPerTask: 3,
-  /** Tool calls of one worker; later calls are denied, then the worker is stopped. */
+  /** Tool calls of one worker; later calls are denied, edits excepted, then the worker is stopped. */
   workerToolCalls: 40,
   workerAbortGrace: 5,
+  /** Calls left at which a worker is told to stop investigating and make its change. */
+  workerCallWarnings: [10, 3],
   /** Share of the context window past which a running orchestrator turn stops and continues in a fresh session. */
   orchestratorContextStopRatio: 0.9,
   /** Share past which a worker is told to finish and report. */
@@ -44,6 +46,20 @@ export const AGENT_LIMITS = {
   stallSeconds: 300,
 } as const;
 
+/** Waits before each retry of a turn or session cut off by the network: about six minutes in all. */
+let networkRetryDelaysMs: readonly number[] = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 60_000, 60_000, 60_000, 60_000];
+
+export function setNetworkRetryDelaysForTests(delays?: readonly number[]): void {
+  networkRetryDelaysMs = delays ?? [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 60_000, 60_000, 60_000, 60_000];
+}
+
+const TRANSIENT_ERROR = /\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|ENETDOWN|EHOSTUNREACH|UND_ERR_[A-Z_]+|429|502|503|504)\b|fetch failed|network|connection (?:error|reset|refused|closed|lost)|socket hang up|other side closed|timed? ?out|rate.?limit|overloaded|temporarily unavailable|service unavailable|bad gateway|gateway timeout/i;
+
+/** Whether an error comes from the network or an overloaded server, and may pass by waiting. */
+export function isTransientError(message: string): boolean {
+  return TRANSIENT_ERROR.test(message);
+}
+
 /** Rough characters per token, to turn a token window into text budgets. */
 const CHARS_PER_TOKEN = 3.5;
 /** How long a stopped turn may take to wind down before the run goes on without it. */
@@ -53,6 +69,10 @@ const LIVE_PUBLISH_MS = 500;
 
 const ORCHESTRATOR_TOOLS = ["view", "grep", "glob", "create_todo", "dispatch_worker", "validate_task", "answer_directly"] as const;
 const PLANNING_TOOLS: readonly string[] = ["create_todo", "dispatch_worker", "validate_task", "answer_directly"];
+/** Worker tools that change files: still allowed once the tool call limit is reached, so a late edit lands. */
+const EDIT_TOOLS: readonly string[] = ["edit", "create", "apply_patch"];
+/** Worker tools whose identical repeats are legitimate: polling or feeding a running shell. */
+const POLLING_TOOLS: readonly string[] = ["read_bash", "write_bash", "read_powershell", "write_powershell"];
 const ACTIVITY_LINES = 16;
 const REPORT_CHARS = 3_000;
 const DIFF_CHARS = 4_000;
@@ -109,7 +129,8 @@ export interface AgentRunHost {
   /** The model's context window in tokens as the server reports it, when known. */
   contextWindow(): Promise<number | undefined>;
   /** The share of the context window (0-100) used by the fullest session of the run. */
-  contextUsage(percent: number): void;
+  /** The fullest agent session's share of `windowTokens`, the window it is measured against. */
+  contextUsage(percent: number, windowTokens: number): void;
   /** Save the run's state to resume it after a crash or a stop; undefined once it is complete. */
   persist(state: AgentRunState | undefined): void;
 }
@@ -228,7 +249,7 @@ class TurnMonitor {
   }
 
   /** The smaller of the server's window and the runtime's limit: a local server may hold less than the runtime assumes. */
-  private limit(): number | undefined {
+  limit(): number | undefined {
     const limits = [this.window, this.tokenLimit].filter((value): value is number => value !== undefined && value > 0);
     return limits.length > 0 ? Math.min(...limits) : undefined;
   }
@@ -308,6 +329,7 @@ const WORKER_PROMPT = [
   "You are a worker: you complete exactly one micro-task of a larger plan, with full tools (read, edit, shell).",
   "Other workers run other tasks at the same time: edit only the files of your task, and do not revert changes you did not make.",
   "Do not ask the user questions. Verify your work (build, tests or lint when they apply) before finishing.",
+  `You have ${AGENT_LIMITS.workerToolCalls} tool calls: read only what the task needs, make the change early, and never repeat a call whose result you already have.`,
   "End with this report as your final message:",
   "STATUS: done | partial | blocked",
   "ACTIONS:",
@@ -339,6 +361,10 @@ export class AgentRun {
   /** The orchestrator or summary session, while one of its turns runs. */
   private current: ProviderSessionHandle | undefined;
   private wake: (() => void) | undefined;
+  /** Waits for the network to come back; cancelling the run ends them at once. */
+  private readonly naps = new Set<() => void>();
+  /** Network retries of each task's current attempt. */
+  private readonly networkRetries = new Map<string, number>();
   private maxParallel = 1;
   /** The model's context window as the server reports it. */
   private window: number | undefined;
@@ -360,6 +386,8 @@ export class AgentRun {
     private readonly request: string,
     private readonly context?: string,
     saved?: Pick<AgentRunState, "tasks" | "briefs">,
+    /** A message the user sent to the conversation of an interrupted run: it continues that run. */
+    private readonly followUp?: string,
   ) {
     this.resumed = saved !== undefined && saved.tasks.length > 0;
     for (const task of saved?.tasks ?? []) {
@@ -400,6 +428,7 @@ export class AgentRun {
   async cancel(): Promise<void> {
     this.cancelled = true;
     this.wakeUp();
+    this.endNaps();
     // A runtime that never answers the abort must not hold the run: its turns end now.
     const stop: TurnStop = { kind: "cancelled", message: "cancelled" };
     this.monitor.stop?.(stop);
@@ -445,6 +474,7 @@ export class AgentRun {
       let sessionTurns = 0;
       let idleTurns = 0;
       let recoveries = 0;
+      let networkRetries = 0;
       for (let turn = 1; turn <= AGENT_LIMITS.orchestratorTurns; turn += 1) {
         if (this.monitor.ratio >= AGENT_LIMITS.orchestratorContextRatio) {
           this.addActivity({ source: "orchestrator", text: `context ${Math.round(this.monitor.ratio * 100)}% full: continuing in a fresh session` });
@@ -462,6 +492,20 @@ export class AgentRun {
         const silent = !result.text.trim() && result.toolCalls === 0 && !this.progressed;
         // A turn stopped for its context, its endless reasoning or its silence is retried in a fresh session.
         const halted = result.stopped && result.stopped.kind !== "tools" ? result.stopped : undefined;
+        if (result.error && !halted && isTransientError(result.error)) {
+          // The network, not the model, failed: wait for it, then go on in a fresh session.
+          if (!(await this.waitOutNetwork(result.error, networkRetries, { source: "orchestrator" }))) {
+            if (this.cancelled) return undefined;
+            throw new Error(`orchestrator: ${result.error} (still failing after ${networkRetries} network retries)`);
+          }
+          networkRetries += 1;
+          turn -= 1;
+          await disconnect(handle);
+          handle = await this.openOrchestrator(protocol);
+          message = this.resumeMessage(message);
+          sessionTurns = 0;
+          continue;
+        }
         if (result.error || halted || silent) {
           const reason = result.error ?? halted?.message ?? "the model returned no response";
           recoveries += 1;
@@ -476,6 +520,7 @@ export class AgentRun {
           continue;
         }
         recoveries = 0;
+        networkRetries = 0;
         // Workers start only from a finished plan: what this turn planned is locked now.
         this.lockPlan();
         if (this.allValidated()) return undefined;
@@ -512,17 +557,21 @@ export class AgentRun {
   private openOrchestrator(protocol: OrchestratorProtocol): Promise<ProviderSessionHandle> {
     this.monitor = this.newMonitor();
     const systemMessage = orchestratorPrompt(this.maxParallel, protocol);
+    return this.openRetrying({ source: "orchestrator" }, () => this.host.open(this.orchestratorSpec(protocol, systemMessage)));
+  }
+
+  private orchestratorSpec(protocol: OrchestratorProtocol, systemMessage: string): Parameters<AgentRunHost["open"]>[0] {
     if (protocol === "text") {
-      return this.host.open({
+      return {
         role: "orchestrator",
         systemMessage,
         tools: [],
         availableTools: [],
         onPermission: () => Promise.resolve({ kind: "reject", feedback: "The orchestrator acts through JSON actions only." }),
         hooks: {},
-      });
+      };
     }
-    return this.host.open({
+    return {
       role: "orchestrator",
       systemMessage,
       tools: this.orchestratorTools(),
@@ -545,7 +594,42 @@ export class AgentRun {
         },
         onPostToolUse: () => ({ additionalContext: this.todoState() }),
       },
+    };
+  }
+
+  /** Open a session, waiting out network failures. */
+  private async openRetrying(
+    source: Pick<AgentActivityLine, "source" | "task_id">,
+    open: () => Promise<ProviderSessionHandle>,
+  ): Promise<ProviderSessionHandle> {
+    for (let retry = 0; ; retry += 1) {
+      try {
+        return await open();
+      } catch (error) {
+        if (!(await this.waitOutNetwork(errorMessage(error), retry, source))) throw error;
+      }
+    }
+  }
+
+  /** Wait before retry `retry` after `error`; false when the error is not the network's, retries are spent or the run stops. */
+  private async waitOutNetwork(error: string, retry: number, source: Pick<AgentActivityLine, "source" | "task_id">): Promise<boolean> {
+    const delay = networkRetryDelaysMs[retry];
+    if (delay === undefined || !isTransientError(error) || this.cancelled || this.stopping) return false;
+    this.addActivity({ ...source, text: `network error (${error}): retry ${retry + 1}/${networkRetryDelaysMs.length} in ${Math.ceil(delay / 1000)}s` });
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.naps.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, delay);
+      this.naps.add(done);
     });
+    return !this.cancelled && !this.stopping;
+  }
+
+  private endNaps(): void {
+    for (const nap of [...this.naps]) nap();
   }
 
   /** `message` for an orchestrator session that has not seen the request yet, after the turn `halted` stopped. */
@@ -623,7 +707,9 @@ export class AgentRun {
         "<user_request>",
         this.request,
         "</user_request>",
+        ...(this.followUp?.trim() ? ["<user_follow_up>", this.followUp, "</user_follow_up>"] : []),
         "This run was interrupted and now resumes: the <todo_state> at the end of this message is the plan so far.",
+        ...(this.followUp?.trim() ? ["Take the <user_follow_up> into account: add or redirect tasks only where it asks for a change."] : []),
         "VALIDATED tasks are done. Do not create the Todo again; ready tasks restart automatically once your turn ends.",
         "Validate the reported tasks, dispatch the FAILED ones again, and add a task with create_todo only if the plan misses one.",
       ].filter(Boolean).join("\n");
@@ -982,6 +1068,8 @@ export class AgentRun {
     const budget = outputBudget(this.window);
     let toolCalls = 0;
     let warned = false;
+    let lastCall: string | undefined;
+    const callWarnings: number[] = [...AGENT_LIMITS.workerCallWarnings];
     let result: TurnResult;
     try {
       const handle = await this.host.open({
@@ -990,14 +1078,37 @@ export class AgentRun {
         tools: [],
         onPermission: (request) => this.host.settlePermission(request),
         hooks: {
-          onPreToolUse: () => (toolCalls >= AGENT_LIMITS.workerToolCalls
-            ? { permissionDecision: "deny", permissionDecisionReason: "Tool call limit reached: stop now and write your report." }
-            : undefined),
+          onPreToolUse: ({ toolName, toolArgs }) => {
+            const call = `${toolName}\0${JSON.stringify(toolArgs ?? null)}`;
+            const repeated = call === lastCall && !POLLING_TOOLS.includes(toolName);
+            lastCall = call;
+            if (toolCalls >= AGENT_LIMITS.workerToolCalls && !EDIT_TOOLS.includes(toolName)) {
+              return {
+                permissionDecision: "deny",
+                permissionDecisionReason: "Tool call limit reached: no more reads or commands. Make your change now with edit or create if it is not made yet, then write your report.",
+              };
+            }
+            if (!repeated) return undefined;
+            this.addActivity({ source: "worker", task_id: task.id, text: `repeated ${toolName} call denied` });
+            return {
+              permissionDecision: "deny",
+              permissionDecisionReason: "You just made this exact call: its result is the one above. Use it, or do something else.",
+            };
+          },
           onPostToolUse: () => {
-            if (warned || monitor.ratio < AGENT_LIMITS.workerContextWarnRatio) return undefined;
-            warned = true;
-            this.addActivity({ source: "worker", task_id: task.id, text: `context ${Math.round(monitor.ratio * 100)}% full: asked to finish` });
-            return { additionalContext: `Your context is ${Math.round(monitor.ratio * 100)}% full: read nothing more, finish the change you are making and write your report now.` };
+            const notes: string[] = [];
+            const left = AGENT_LIMITS.workerToolCalls - toolCalls;
+            if (callWarnings.length > 0 && left <= (callWarnings[0] as number)) {
+              while (callWarnings.length > 0 && left <= (callWarnings[0] as number)) callWarnings.shift();
+              this.addActivity({ source: "worker", task_id: task.id, text: `${Math.max(0, left)} tool calls left: asked to make its change` });
+              notes.push(`${Math.max(0, left)} tool calls left: stop investigating, make your change now, then verify it once and write your report.`);
+            }
+            if (!warned && monitor.ratio >= AGENT_LIMITS.workerContextWarnRatio) {
+              warned = true;
+              this.addActivity({ source: "worker", task_id: task.id, text: `context ${Math.round(monitor.ratio * 100)}% full: asked to finish` });
+              notes.push(`Your context is ${Math.round(monitor.ratio * 100)}% full: read nothing more, finish the change you are making and write your report now.`);
+            }
+            return notes.length > 0 ? { additionalContext: notes.join("\n") } : undefined;
           },
         },
       });
@@ -1063,6 +1174,22 @@ export class AgentRun {
       history({ kind: "error", message: "The run stopped before this worker finished." });
       return;
     }
+    if (result.error && !result.stopped && isTransientError(result.error)) {
+      const retry = this.networkRetries.get(task.id) ?? 0;
+      history({ kind: "error", message: `Network error: ${result.error}` });
+      if (await this.waitOutNetwork(result.error, retry, { source: "worker", task_id: task.id })) {
+        // The network cut the attempt off: it does not count and the task starts again.
+        this.networkRetries.set(task.id, retry + 1);
+        task.status = "pending";
+        task.attempts = Math.max(0, task.attempts - 1);
+        return;
+      }
+      if (this.stopping) {
+        task.status = "pending";
+        return;
+      }
+    }
+    this.networkRetries.delete(task.id);
     const header = result.stopped && result.stopped.kind !== "cancelled"
       ? `The worker was ${result.stopped.message}.`
       : result.error
@@ -1099,6 +1226,7 @@ export class AgentRun {
   private async stopWorkers(): Promise<void> {
     this.stopping = true;
     this.wakeUp();
+    this.endNaps();
     const workers = [...this.running.values()];
     const stop: TurnStop = { kind: "cancelled", message: "the run stopped" };
     for (const worker of workers) worker.monitor?.stop?.(stop);
@@ -1116,14 +1244,14 @@ export class AgentRun {
 
   private async summarize(incomplete: string | undefined): Promise<void> {
     this.setPhase("summarizing");
-    const handle = await this.host.open({
+    const handle = await this.openRetrying({ source: "orchestrator" }, () => this.host.open({
       role: "summary",
       systemMessage: SUMMARY_PROMPT,
       tools: [],
       availableTools: [],
       onPermission: () => Promise.resolve({ kind: "reject", feedback: "No tool is available while summarizing." }),
       hooks: {},
-    });
+    }));
     const reports = this.tasks.map((task) => [
       `## ${task.id} [${task.status.toUpperCase()}]: ${task.objective}`,
       task.report ? clip(task.report, REPORT_CHARS) : "(no report)",
@@ -1232,7 +1360,9 @@ export class AgentRun {
   private publish(): void {
     const monitors = [this.monitor, ...[...this.running.values()].map((worker) => worker.monitor)]
       .filter((monitor): monitor is TurnMonitor => monitor?.measured === true);
-    if (monitors.length > 0) this.host.contextUsage(Math.min(100, Math.round(Math.max(...monitors.map((monitor) => monitor.ratio)) * 100)));
+    const fullest = monitors.reduce<TurnMonitor | undefined>((best, monitor) => (best && best.ratio >= monitor.ratio ? best : monitor), undefined);
+    const window = fullest?.limit();
+    if (fullest && window) this.host.contextUsage(Math.min(100, Math.round(fullest.ratio * 100)), window);
     this.host.publish(this.snapshot());
     const finished = this.phase === "done" || this.phase === "failed" || this.phase === "cancelled";
     if (this.tasks.length > 0 && !finished) this.host.persist(this.state("running"));

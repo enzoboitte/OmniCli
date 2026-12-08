@@ -91,9 +91,31 @@ impl BridgeLauncher {
         // Always captured: the bridge writes warnings and errors to stderr even when
         // detailed diagnostics are off, and the default log records them.
         cmd.stderr(std::process::Stdio::piped());
+        detach_from_controlling_terminal(&mut cmd);
         cmd
     }
 }
+
+/// Starts the bridge in its own session, so neither it nor the tools its agents run
+/// (git or ssh credential prompts, sudo) can open `/dev/tty` and write over the TUI.
+/// Such writes move the terminal cursor and scroll the screen under the renderer.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn detach_from_controlling_terminal(cmd: &mut Command) {
+    // SAFETY: the hook runs between fork and exec and only calls `setsid`, which is
+    // async-signal-safe and touches no memory owned by this process.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn detach_from_controlling_terminal(_cmd: &mut Command) {}
 
 pub fn resolve_bridge_launcher(explicit_script: Option<&Path>) -> anyhow::Result<BridgeLauncher> {
     let script = resolve_bridge_script_path(explicit_script)?;

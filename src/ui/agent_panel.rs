@@ -327,8 +327,11 @@ fn task_row(
     spans.push(Span::styled(objective, text_style));
     let line = Line::from(spans);
     if selected {
+        // Styled per span: a line-level style would also cover the column separator.
         let highlight = Style::default().bg(theme::USER_MSG_BG).add_modifier(Modifier::BOLD);
-        pad_line_to_width(clip_line(line, width), width, highlight).patch_style(highlight)
+        let spans =
+            clip_line(line, width).spans.into_iter().map(|span| span.patch_style(highlight));
+        pad_line_to_width(Line::from(spans.collect::<Vec<_>>()), width, highlight)
     } else {
         line
     }
@@ -946,6 +949,27 @@ mod tests {
         assert!(split[0].1.contains("Report · t1"));
         assert!(split.iter().any(|(_, right)| right == "+added line"));
         assert!(split.iter().all(|(_, right)| !right.contains("edit src/lib.rs")));
+    }
+
+    #[test]
+    fn the_selected_task_highlight_stops_at_the_column_separator() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget as _;
+
+        let mut app = agent_app(working_run());
+        app.session_runtime.agent_selected_task = Some(0);
+        let rows = build_agent_panel_rows(&mut app, WIDTH);
+        let row = rows.iter().find(|row| columns(row).0.contains(" t1 ")).expect("t1 row");
+        let area = Rect::new(0, 0, WIDTH, 1);
+        let mut buffer = Buffer::empty(area);
+        row.clone().render(area, &mut buffer);
+        let separator = u16::try_from(LEFT_WIDTH + 1).expect("column");
+        let highlight = crate::ui::theme::USER_MSG_BG;
+        assert_eq!(buffer[(0, 0)].bg, highlight, "the selected task is highlighted");
+        assert_eq!(buffer[(separator, 0)].symbol(), "│");
+        assert_ne!(buffer[(separator, 0)].bg, highlight, "the separator keeps its own style");
+        assert_ne!(buffer[(WIDTH - 1, 0)].bg, highlight, "the right column is not highlighted");
     }
 
     #[test]

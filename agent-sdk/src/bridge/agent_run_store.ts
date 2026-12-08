@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
-import type { AgentTask } from "../types.js";
+import type { AgentRunSnapshot, AgentTask } from "../types.js";
 import { omnicliStateDir } from "./provider_history.js";
 
 /** What an agent-mode run needs to continue after a crash or a stop, saved per project. */
@@ -99,4 +99,18 @@ export function describeSavedRun(run: SavedAgentRun): string {
   const request = run.request.replace(/\s+/g, " ").trim();
   const shown = request.length > 80 ? `${request.slice(0, 79)}…` : request;
   return `${validated}/${run.tasks.length} tasks validated — "${shown}"`;
+}
+
+/** The saved run as the stopped Todo the user left, shown until it resumes or is dropped. */
+export function savedRunSnapshot(run: SavedAgentRun, error: string): AgentRunSnapshot {
+  return {
+    phase: "cancelled",
+    tasks: run.tasks.map((task) => ({ ...task, depends_on: [...task.depends_on], files: [...task.files] })),
+    active_task_ids: [],
+    max_parallel: 1,
+    plan_round: run.tasks.some((task) => task.status !== "planned") ? 1 : 0,
+    activity: [],
+    live: [],
+    error,
+  };
 }

@@ -591,8 +591,9 @@ export function listedContextWindow(model: Record<string, unknown>): number | un
     ?? tokenCount(model.max_model_len)
     ?? tokenCount(model.inputTokenLimit)
     ?? tokenCount(limits?.max_context_window_tokens)
-    ?? tokenCount(meta?.n_ctx)
-    ?? tokenCount(meta?.n_ctx_train);
+    // Not `meta.n_ctx_train` (llama.cpp): the model's training window, often far beyond the `n_ctx` its server
+    // runs with, which `probeContextWindow` reads from `/props`.
+    ?? tokenCount(meta?.n_ctx);
 }
 
 /**

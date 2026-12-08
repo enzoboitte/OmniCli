@@ -4092,6 +4092,36 @@ fn initial_connection_preserves_draft_without_purge_and_replacement_replays_only
     test.shutdown();
 }
 
+/// Tools the agents run must not reach the user's terminal: a credential prompt written
+/// to the controlling terminal scrolls the screen under the renderer and leaves stale rows.
+#[cfg(unix)]
+#[test]
+fn bridge_descendants_cannot_write_to_the_controlling_terminal() {
+    let mut test = TerminalTest::start("tty-prompt", 0);
+    let before = test.raw_offset();
+    test.submit("Clone the assets", "Clone the assets");
+    test.wait_journal("tty-prompt");
+    let outcome = test
+        .journal()
+        .into_iter()
+        .find(|entry| entry["name"] == "tty-prompt")
+        .map(|entry| entry["outcome"].clone());
+    assert_ne!(
+        outcome,
+        Some(Value::from("written")),
+        "the bridge reached the controlling terminal"
+    );
+    // The PTY delivers bytes in write order: once a later prompt is echoed, an earlier
+    // terminal write would already be in the captured output.
+    test.submit("Later prompt", "Later prompt");
+    let output = test.raw_since(before);
+    assert!(
+        !output.windows(b"TTY_PROMPT".len()).any(|window| window == b"TTY_PROMPT"),
+        "a bridge descendant wrote over the TUI"
+    );
+    test.shutdown();
+}
+
 #[path = "support/terminal_mcp_actions.rs"]
 mod mcp_actions;
 

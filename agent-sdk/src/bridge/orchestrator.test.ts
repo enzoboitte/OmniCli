@@ -16,7 +16,7 @@ interface FakeAgentSession {
 
 function fakeHost(maxParallel: number, options: { window?: number; hangingAbort?: boolean } = {}) {
   const sessions: FakeAgentSession[] = [];
-  const contextUsage: number[] = [];
+  const contextUsage: { percent: number; window: number }[] = [];
   const snapshots: AgentRunSnapshot[] = [];
   const history: { taskId: string; attempt: number; event: AgentWorkerEvent }[] = [];
   const emitted: string[] = [];
@@ -47,7 +47,7 @@ function fakeHost(maxParallel: number, options: { window?: number; hangingAbort?
     diff: async (paths) => paths.map((file) => `+++ b/${file}`).join("\n"),
     maxParallel: async () => maxParallel,
     contextWindow: async () => options.window,
-    contextUsage: (percent) => contextUsage.push(percent),
+    contextUsage: (percent, window) => contextUsage.push({ percent, window }),
     persist: (state) => persisted.push(state),
   };
   return { host, sessions, snapshots, history, emitted, persisted, contextUsage };
@@ -429,6 +429,19 @@ test("the orchestrator's reads are denied past the exploration budget until the 
   assert.equal((await outcome).cancelled, true);
 });
 
+test("the status bar's share comes with the window it measures, when the runtime holds less than the model's window", async () => {
+  const fake = fakeHost(2, { window: 1_000_000 });
+  const run = new AgentRun(fake.host, "Build the tasks CLI");
+  const outcome = run.run();
+  await waitFor(() => fake.sessions.length === 1, "the orchestrator");
+  const first = fake.sessions[0] as FakeAgentSession;
+  first.emit({ type: "session.usage_info", data: { currentTokens: 64_000, tokenLimit: 128_000 } });
+  await waitFor(() => fake.contextUsage.length > 0, "a context report");
+  assert.deepEqual(fake.contextUsage.at(-1), { percent: 50, window: 128_000 }, "50% of 128k, not of the 1M the model could hold");
+  await run.cancel();
+  assert.equal((await outcome).cancelled, true);
+});
+
 test("a turn whose context nearly fills the server's window stops and continues in a fresh session with the plan", async () => {
   const fake = fakeHost(2, { window: 10_000 });
   const run = new AgentRun(fake.host, "Build the tasks CLI");
@@ -442,7 +455,7 @@ test("a turn whose context nearly fills the server's window stops and continues 
   const fresh = fake.sessions[1] as FakeAgentSession;
   await waitFor(() => fresh.sent.length === 1, "the fresh session's message");
   assert.match(fresh.sent[0] as string, /ran out of context[\s\S]*<user_request>[\s\S]*Build the tasks CLI[\s\S]*PLANNED[^\n]*\ba\b/, "the fresh session gets the request and the plan so far");
-  assert.ok(fake.contextUsage.includes(93), "the status bar shows the share of the server's window");
+  assert.ok(fake.contextUsage.some(({ percent, window }) => percent === 93 && window === 10_000), "the status bar shows the share of the server's window");
   assert.ok(fake.snapshots.at(-1)?.activity.some((line) => /context 93% full: retrying in a fresh session/.test(line.text)));
   await run.cancel();
   assert.equal((await outcome).cancelled, true);
@@ -487,6 +500,52 @@ test("a worker whose context fills up is told to finish, then stopped with a rep
   worker.emit({ type: "session.usage_info", data: { currentTokens: 97, tokenLimit: 100 } });
   await waitFor(() => orchestrator.sent.length === 2, "the report");
   assert.match(orchestrator.sent[1] as string, /<worker_report task="a"[^>]*>\nThe worker was stopped with its context 97% full\./);
+  await run.cancel();
+  assert.equal((await outcome).cancelled, true);
+});
+
+async function startWorker() {
+  const started = await startRun(1);
+  await callTool(started.orchestrator, "create_todo", { tasks: [{ id: "a", objective: "Model", files: ["src/a.js"], depends_on: [] }] });
+  started.orchestrator.emit({ type: "session.idle", data: {} });
+  await waitFor(() => workerTasks(started.sessions).length === 1, "the worker");
+  return { ...started, worker: workerFor(started.sessions, "a") };
+}
+
+/** Runs one worker tool call through its hooks, as the runtime does. */
+function workerCall(worker: FakeAgentSession, toolName: string, toolArgs: unknown, id: string) {
+  const denied = worker.spec.hooks?.onPreToolUse?.({ toolName, toolArgs });
+  worker.emit({ type: "tool.execution_start", data: { toolCallId: id, toolName, arguments: toolArgs } });
+  const post = denied ? undefined : worker.spec.hooks?.onPostToolUse?.();
+  return { denied: denied?.permissionDecisionReason, note: post?.additionalContext };
+}
+
+test("a worker's call identical to its previous one is denied, while polling a shell and calls in between stay allowed", async () => {
+  const { worker, run, outcome } = await startWorker();
+  const build = { command: "cmake --build build" };
+  assert.equal(workerCall(worker, "bash", build, "c1").denied, undefined);
+  assert.match(workerCall(worker, "bash", build, "c2").denied ?? "", /exact call/);
+  assert.equal(workerCall(worker, "edit", { path: "src/a.js" }, "c3").denied, undefined);
+  assert.equal(workerCall(worker, "bash", build, "c4").denied, undefined, "a rebuild after an edit is a new call");
+  assert.equal(workerCall(worker, "read_bash", { shellId: "1" }, "c5").denied, undefined);
+  assert.equal(workerCall(worker, "read_bash", { shellId: "1" }, "c6").denied, undefined, "polling a shell repeats legitimately");
+  await run.cancel();
+  assert.equal((await outcome).cancelled, true);
+});
+
+test("a worker is told to make its change before its tool calls run out, and may still edit at the limit", async () => {
+  const { worker, run, outcome } = await startWorker();
+  const notes: string[] = [];
+  for (let call = 1; call <= 40; call += 1) {
+    const { denied, note } = workerCall(worker, "view", { path: `src/file${call}.js` }, `c${call}`);
+    assert.equal(denied, undefined, `call ${call}`);
+    if (note) notes.push(note);
+  }
+  assert.equal(notes.length, 2, "one warning at each threshold");
+  assert.match(notes[0] ?? "", /10 tool calls left: stop investigating, make your change now/);
+  assert.match(notes[1] ?? "", /3 tool calls left/);
+  assert.match(workerCall(worker, "bash", { command: "ls" }, "c41").denied ?? "", /limit reached[\s\S]*edit or create/);
+  assert.equal(workerCall(worker, "edit", { path: "src/a.js" }, "c42").denied, undefined, "the change still lands");
   await run.cancel();
   assert.equal((await outcome).cancelled, true);
 });

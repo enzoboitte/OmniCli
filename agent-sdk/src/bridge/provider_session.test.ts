@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { AvailableModel, BridgeCommand, BridgeEventEnvelope, ProviderConfig } from "../types.js";
-import { emitSessionUpdate, replaceProtocolEventWriter, writeEvent } from "./events.js";
+import { emitSessionUpdate, replaceProtocolEventWriter, setSessionListingDir, writeEvent } from "./events.js";
 import {
   catalogEntries,
   catalogReady,
@@ -22,6 +22,7 @@ import { handleProviderCommand, resetProviderSessionsForTests } from "./provider
 import { setCheckpointStoreForTests } from "./provider_checkpoints.js";
 import { readStoredTurns } from "./provider_history.js";
 import { clearAgentRun, loadAgentRun, saveAgentRun } from "./agent_run_store.js";
+import { setNetworkRetryDelaysForTests } from "./orchestrator.js";
 import { claudeModeState } from "./permission_policy.js";
 
 let reviewReply = "";
@@ -240,7 +241,9 @@ test("/context reports the usage against the window the provider's API exposes",
   assert.ok(events.some((event) => event.event === "turn_complete"));
 
   assert.equal(listedContextWindow({ id: "qwen", context_length: 83_456 }), 83_456);
-  assert.equal(listedContextWindow({ id: "local", meta: { n_ctx_train: 32_768 } }), 32_768);
+  assert.equal(listedContextWindow({ id: "local", meta: { n_ctx: 32_768 } }), 32_768);
+  // llama.cpp lists the training window, not the `n_ctx` its server runs with: `/props` tells that.
+  assert.equal(listedContextWindow({ id: "qwen", meta: { n_ctx_train: 1_048_576 } }), undefined);
   assert.equal(listedContextWindow({ id: "gpt", capabilities: { limits: { max_context_window_tokens: 400_000 } } }), 400_000);
   assert.equal(listedContextWindow({ id: "gpt-4o" }), undefined);
 });
@@ -737,6 +740,59 @@ test("agent mode stops a worker past its tool-call limit and reports it", async 
   assert.match(orchestrator.sent[1] as string, /stopped after \d+ tool calls/);
 });
 
+test("agent mode waits out network errors: the orchestrator keeps its tools and a cut-off worker attempt does not count", async (t) => {
+  setNetworkRetryDelaysForTests([1, 1, 1]);
+  t.after(() => setNetworkRetryDelaysForTests());
+  const { events, sessionId, sessions } = await startAgentSession(t);
+  await handleProviderCommand(prompt(sessionId, "m1", "Add a greeting command"));
+  await waitFor(() => sessions.length === 2, "the orchestrator");
+  const cut = sessions[1] as FakeSession;
+  cut.emit({ type: "session.error", data: { message: "fetch failed: ECONNRESET" } });
+  cut.emit({ type: "session.idle", data: {} });
+  await waitFor(() => sessions.length === 3, "a fresh orchestrator once the network is back");
+  const orchestrator = sessions[2] as FakeSession;
+  assert.ok(orchestrator.options.availableTools?.includes("create_todo"), "a network error does not switch the orchestrator to JSON actions");
+  assert.match(orchestrator.sent[0] as string, /Add a greeting command/, "the fresh session still has the request");
+
+  await callTool(orchestrator, "create_todo", { tasks: [{ id: "t1", objective: "Add greet()", files: ["src/lib.rs"], depends_on: [] }] });
+  orchestrator.emit({ type: "session.idle", data: {} });
+  await waitFor(() => sessions.length === 4, "the worker");
+  const failing = sessions[3] as FakeSession;
+  failing.emit({ type: "session.error", data: { message: "503 Service Unavailable" } });
+  failing.emit({ type: "session.idle", data: {} });
+  await waitFor(() => sessions.length === 5, "the same task in a fresh worker");
+  assert.match(sessions[4]?.sent[0] ?? "", /# Your task \(t1\)/);
+  assert.equal(orchestrator.sent.length, 1, "the orchestrator gets no report of a cut-off attempt");
+  assert.equal(lastRun(events)?.tasks[0]?.status, "in_progress");
+  assert.equal((lastRun(events)?.tasks[0] as { attempts?: number } | undefined)?.attempts, 1, "the cut-off attempt does not count");
+
+  await handleProviderCommand({ command: "cancel_turn", session_id: sessionId });
+  for (const session of sessions.slice(2)) session.emit({ type: "session.idle", data: { aborted: true } });
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the stopped run");
+});
+
+test("agent mode stops retrying once the network stays down and keeps the run to resume", async (t) => {
+  setNetworkRetryDelaysForTests([1]);
+  t.after(() => setNetworkRetryDelaysForTests());
+  const { events, sessionId, sessions } = await startAgentSession(t);
+  await handleProviderCommand(prompt(sessionId, "m1", "Add a greeting command"));
+  await waitFor(() => sessions.length === 2, "the orchestrator");
+  const orchestrator = sessions[1] as FakeSession;
+  await callTool(orchestrator, "create_todo", { tasks: [{ id: "t1", objective: "Add greet()", files: ["src/lib.rs"], depends_on: [] }] });
+  orchestrator.emit({ type: "session.error", data: { message: "connect ECONNREFUSED 127.0.0.1:8080" } });
+  orchestrator.emit({ type: "session.idle", data: {} });
+  await waitFor(() => sessions.length >= 3, "the retry");
+  const retried = sessions.find((session, index) => index >= 2 && session.options.availableTools?.includes("create_todo")) as FakeSession;
+  retried.emit({ type: "session.error", data: { message: "connect ECONNREFUSED 127.0.0.1:8080" } });
+  retried.emit({ type: "session.idle", data: {} });
+  for (const session of sessions.slice(2)) if (session !== retried) session.emit({ type: "session.idle", data: { aborted: true } });
+  await waitFor(() => events.some((event) => event.event === "turn_error"), "the failed run");
+  assert.match(String(events.find((event) => event.event === "turn_error")?.message), /ECONNREFUSED[\s\S]*1 network retries/);
+  const saved = await loadAgentRun(process.cwd());
+  assert.equal(saved?.state, "interrupted", "the run stays saved for the next message");
+  assert.deepEqual(saved?.tasks.map((task) => task.id), ["t1"]);
+});
+
 test("agent mode ends a run whose orchestrator makes no progress", async (t) => {
   const { events, sessionId, sessions } = await startAgentSession(t);
   events.length = 0;
@@ -778,6 +834,12 @@ test("an interrupted agent run is announced, resumes with /agent-resume where it
   const notice = events.find((event) => (event.update as { type?: string } | undefined)?.type === "system_notice_update");
   assert.match((notice?.update as { message?: string } | undefined)?.message ?? "", /1\/3 tasks validated[\s\S]*\/agent-resume[\s\S]*\/agent-discard/, "a new session offers to resume the run");
 
+  await handleProviderCommand({ command: "set_execution_mode", session_id: sessionId, execution_mode: "agent" });
+  await handleProviderCommand(prompt(sessionId, "m0", "Write the docs"));
+  await waitFor(() => events.some((event) => event.event === "turn_error"), "the refused prompt");
+  assert.match(String(events.find((event) => event.event === "turn_error")?.message), /another conversation[\s\S]*\/agent-resume/);
+  assert.equal((await loadAgentRun(process.cwd()))?.request, "Port the app", "a prompt of another conversation does not overwrite the saved run");
+
   const opened = sessions.length;
   await handleProviderCommand(prompt(sessionId, "m1", "/agent-resume"));
   await waitFor(() => sessions.length === opened + 2, "the orchestrator and the worker of the cut-off task");
@@ -794,6 +856,100 @@ test("an interrupted agent run is announced, resumes with /agent-resume where it
   await waitFor(() => events.filter((event) => event.event === "turn_complete").length === 2, "the discard");
   assert.equal(await loadAgentRun(process.cwd()), undefined);
 });
+
+test("reopening the conversation of an interrupted agent run shows its Todo, and the next message continues it", async (t) => {
+  const { events, session, sessionId, sessions } = await startProviderOnlySession(t, "bypassPermissions");
+  await handleProviderCommand(prompt(sessionId, "m0", "Hello"));
+  session.emit({ type: "assistant.message", data: { messageId: "a0", content: "Hi" } });
+  session.emit({ type: "session.idle", data: {} });
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the stored turn");
+  const task = (id: string, status: "validated" | "in_progress" | "pending", depends_on: string[] = []) => ({
+    id, objective: `Task ${id}`, depends_on, files: [`src/${id}.js`], status, attempts: status === "pending" ? 0 : 1,
+    ...(status === "validated" ? { report: "STATUS: done" } : {}),
+  });
+  await saveAgentRun({
+    version: 1, cwd: process.cwd(), session_id: sessionId, request: "Port the app", state: "interrupted", saved_at: Date.now(),
+    tasks: [task("a", "validated"), task("b", "in_progress"), task("c", "pending", ["b"])], briefs: {},
+  });
+
+  events.length = 0;
+  const provider: ProviderConfig = { kind: "librechat", model: "agent_a", base_url: "https://example.test/v1" };
+  await handleProviderCommand({ command: "resume_session", session_id: sessionId, launch_settings: { provider, permission_mode: "bypassPermissions" } });
+  await waitFor(() => lastRun(events) !== undefined, "the saved Todo");
+  const mode = events.filter((event) => (event.update as { type?: string } | undefined)?.type === "execution_mode_update").at(-1);
+  assert.equal((mode?.update as { execution_mode?: string } | undefined)?.execution_mode, "agent", "the conversation returns to agent mode");
+  assert.equal(lastRun(events)?.phase, "cancelled");
+  assert.deepEqual(lastRun(events)?.tasks.map((entry) => `${entry.id}:${entry.status}`), ["a:validated", "b:in_progress", "c:pending"]);
+
+  const opened = sessions.length;
+  await handleProviderCommand(prompt(sessionId, "m1", "pick up where you stopped"));
+  await waitFor(() => sessions.length === opened + 2, "the orchestrator and the worker of the cut-off task");
+  const first = sessions.slice(opened).map((entry) => entry.sent[0] ?? "");
+  assert.match(first.join("\n"), /<user_request>\nPort the app\n<\/user_request>\n<user_follow_up>\npick up where you stopped\n<\/user_follow_up>/, "the message continues the saved request");
+  assert.match(first.join("\n"), /# Your task \(b\)/, "only the cut-off task restarts");
+  assert.equal(lastRun(events)?.tasks.find((entry) => entry.id === "a")?.status, "validated", "validated work is kept");
+  assert.equal((await loadAgentRun(process.cwd()))?.request, "Port the app", "the saved run is not replaced by a new plan");
+  await handleProviderCommand({ command: "cancel_turn", session_id: sessionId });
+  for (const entry of sessions.slice(opened)) entry.emit({ type: "session.idle", data: { aborted: true } });
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the stopped run");
+});
+
+test("resuming a conversation only a provider model answered reopens it on that model, without --provider", async (t) => {
+  const { sessions } = installFakeBackend();
+  const events = captureEvents(t);
+  await handleProviderCommand({
+    command: "configure_providers",
+    providers: [{ name: "lc", kind: "librechat", base_url: "https://example.test/v1", api_key: "k" }],
+  });
+  await handleProviderCommand({ command: "create_session", cwd: process.cwd(), launch_settings: { start_model: "lc/agent_a" } });
+  const sessionId = String(events.find((event) => event.event === "connected")?.session_id);
+  await handleProviderCommand(prompt(sessionId, "m0", "Hello"));
+  sessions[0]?.emit({ type: "assistant.message", data: { messageId: "a0", content: "Hi" } });
+  sessions[0]?.emit({ type: "session.idle", data: {} });
+  await waitFor(() => events.some((event) => event.event === "turn_complete"), "the stored turn");
+  await saveAgentRun({
+    version: 1, cwd: process.cwd(), session_id: sessionId, request: "Port the app", state: "interrupted", saved_at: Date.now(),
+    tasks: [{ id: "a", objective: "Task a", depends_on: [], files: ["src/a.js"], status: "in_progress", attempts: 1 }], briefs: {},
+  });
+
+  // An earlier reopening went through Claude: it left a Claude session of this id that never answered.
+  setSessionListingDir(process.cwd());
+  t.after(() => setSessionListingDir(undefined));
+  writeClaudeSession(sessionId, false);
+
+  events.length = 0;
+  const resume: Extract<BridgeCommand, { command: "resume_session" }> = { command: "resume_session", session_id: sessionId, launch_settings: {} };
+  assert.equal(await handleProviderCommand(resume), true, "Claude does not resume it");
+  const connected = events.find((event) => event.event === "connected" || event.event === "session_replaced");
+  assert.ok(connected);
+  assert.equal(connected.session_id, sessionId);
+  assert.equal((connected.current_model as { resolved_id: string }).resolved_id, "lc/agent_a");
+  assert.ok((connected.mode as { available_modes: { id: string }[] }).available_modes.some((mode) => mode.id === "auto"), "the provider's Auto mode is offered");
+  const commands = events.map((event) => event.update as { type?: string; commands?: { name: string }[] } | undefined)
+    .find((update) => update?.type === "available_commands_update")?.commands?.map((command) => command.name) ?? [];
+  assert.ok(commands.includes("agent-resume") && commands.includes("agent-discard"), commands.join(", "));
+  await waitFor(() => lastRun(events) !== undefined, "the saved Todo");
+  assert.deepEqual(lastRun(events)?.tasks.map((entry) => `${entry.id}:${entry.status}`), ["a:in_progress"]);
+
+  writeClaudeSession(sessionId, true);
+  assert.equal(
+    await handleProviderCommand({ command: "resume_session", session_id: sessionId, launch_settings: {} }),
+    false,
+    "a conversation Claude answered in is Claude's to resume",
+  );
+});
+
+/** A Claude transcript of `sessionId` in the test profile, with a reply of Claude when `answered`. */
+function writeClaudeSession(sessionId: string, answered: boolean): void {
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR as string, "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
+  mkdirSync(dir, { recursive: true });
+  const base = { sessionId, cwd: process.cwd(), isSidechain: false, userType: "external", timestamp: new Date().toISOString() };
+  const lines: Record<string, unknown>[] = [{ ...base, type: "user", uuid: "u1", parentUuid: null, message: { role: "user", content: "Hello" } }];
+  if (answered) {
+    lines.push({ ...base, type: "assistant", uuid: "a1", parentUuid: "u1", message: { role: "assistant", model: "claude-sonnet", content: [{ type: "text", text: "Hi" }] } });
+  }
+  writeFileSync(path.join(dir, `${sessionId}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+}
 
 test("/rewind goes back to a saved prompt: earlier turns stay, the prompt returns to the input, files follow on request", async (t) => {
   const { events, session, sessionId, sessions } = await startProviderOnlySession(t);

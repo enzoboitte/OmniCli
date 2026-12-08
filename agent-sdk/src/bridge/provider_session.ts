@@ -22,9 +22,10 @@ import type {
   StructuredModelUsageWindow,
   ToolCall,
 } from "../types.js";
-import { emitQuestionRequestEvent, emitSessionUpdate, setBridgeEventTap, slashError, writeEvent } from "./events.js";
+import { emitQuestionRequestEvent, emitSessionUpdate, listCurrentSessions, setBridgeEventTap, slashError, writeEvent } from "./events.js";
 import { bridgeLogger, LOG_TARGETS } from "./logger.js";
 import { contentFromPrompt } from "./message_handlers.js";
+import { getSessionTranscriptMessages } from "./history.js";
 import {
   catalogEntries,
   catalogEntry,
@@ -96,7 +97,7 @@ import {
 import { asRecordOrNull } from "./shared.js";
 import { AgentRun, gitDiff, type AgentRunHost } from "./orchestrator.js";
 import { onMaxParallelAgentsChange, readMaxParallelAgents } from "./agent_settings.js";
-import { clearAgentRun, describeSavedRun, loadAgentRun, saveAgentRun, type SavedAgentRun } from "./agent_run_store.js";
+import { clearAgentRun, describeSavedRun, loadAgentRun, saveAgentRun, savedRunSnapshot, type SavedAgentRun } from "./agent_run_store.js";
 import { inspectSettings, mutateSetting } from "./settings_service.js";
 import { jsonValue, providerToolCall, providerToolCallUpdate } from "./provider_tool_events.js";
 
@@ -168,6 +169,8 @@ interface LogicalSession {
   contextPercentage?: number;
   /** The context window of the provider model answering, which `contextPercentage` measures against. */
   contextWindow?: number;
+  /** The window an agent run measured `contextPercentage` against, when its runtime holds less than `contextWindow`. */
+  agentContextWindow?: number;
   /** The provider runtime's last report of the context window in use. */
   contextUsage?: ContextUsage;
   /** Tokens the provider's API billed for the last request. */
@@ -269,6 +272,9 @@ export async function handleProviderCommand(
           return true;
         }
       }
+      if (!provider && command.command === "resume_session" && (await resumeOnStoredProviderModel(command, executionMode, requestId))) {
+        return true;
+      }
       if (!provider) {
         await closeAllLogicalSessions();
         const requestedMode = command.launch_settings.permission_mode;
@@ -344,6 +350,40 @@ function newLogicalSession(sessionId: string, cwd: string, claude: boolean, mode
 
 /** How long a new session waits for the provider of the saved model before using Claude. */
 const SAVED_MODEL_WAIT_MS = 4000;
+
+/**
+ * Resume a conversation only a provider model answered (Claude never did) on that model,
+ * as a provider-only session: its commands, modes and saved agent run are the provider's. Returns
+ * false when Claude resumes it instead: a Claude conversation, `--model`, or a model now unavailable.
+ */
+async function resumeOnStoredProviderModel(
+  command: Extract<BridgeCommand, { command: "resume_session" }>,
+  executionMode: ExecutionMode,
+  requestId: string | undefined,
+): Promise<boolean> {
+  if (command.launch_settings.model || !hasStoredTurns(command.session_id)) return false;
+  const turns = readStoredTurns(command.session_id);
+  const lastModel = [...turns].reverse().find((turn) => turn.model)?.model;
+  if (!lastModel) return false;
+  const claudeSessions = await listCurrentSessions().catch(() => undefined);
+  if (!claudeSessions) return false;
+  const claude = claudeSessions.find((entry) => entry.sessionId === command.session_id);
+  if (claude) {
+    // A Claude resume of this conversation leaves a Claude session that never answered: it does not make it Claude's.
+    const messages = await getSessionTranscriptMessages(command.session_id, claude.cwd ? { dir: claude.cwd } : {}).catch(() => undefined);
+    if (!messages || messages.some((message) => message.type === "assistant")) return false;
+  }
+  const model = await awaitCatalogModel(lastModel, SAVED_MODEL_WAIT_MS);
+  if (!model) return false;
+  const fork = command.launch_settings.fork_session === true;
+  const sessionId = fork ? randomUUID() : command.session_id;
+  const cwd = turns.find((turn) => turn.cwd)?.cwd || process.cwd();
+  if (!(await startProviderSession(cwd, command.launch_settings, executionMode, logicalSessions.size > 0, requestId, { sessionId, turns }, model))) {
+    return false;
+  }
+  if (fork) copyStoredTurns(command.session_id, sessionId);
+  return true;
+}
 
 /**
  * Open a provider-only session: on `--provider`, or on `preset`, the saved model of the last
@@ -620,6 +660,7 @@ async function openGroup(session: LogicalSession, model: CatalogModel): Promise<
   // A fresh runtime holds only the bounded excerpt of the conversation: its usage is measured anew.
   session.contextUsage = undefined;
   session.contextPercentage = undefined;
+  session.agentContextWindow = undefined;
   session.lastRequestTokens = undefined;
 }
 
@@ -697,7 +738,9 @@ function announceContextWindow(session: LogicalSession, previous: number | undef
 function contextUsageFields(session: LogicalSession): { percentage?: number; window_tokens?: number } {
   return {
     ...(session.contextPercentage !== undefined ? { percentage: session.contextPercentage } : {}),
-    ...(session.backend === "provider" && session.contextWindow !== undefined ? { window_tokens: session.contextWindow } : {}),
+    ...(session.backend === "provider" && (session.agentContextWindow ?? session.contextWindow) !== undefined
+      ? { window_tokens: session.agentContextWindow ?? session.contextWindow }
+      : {}),
   };
 }
 
@@ -1340,9 +1383,9 @@ async function runAgentPrompt(session: LogicalSession, next: QueuedPrompt): Prom
     return;
   }
   let run: AgentRun;
+  const saved = await loadAgentRun(session.cwd);
+  if (session.activeMessageUuid !== next.messageUuid) return;
   if (next.kind === "agent_resume") {
-    const saved = await loadAgentRun(session.cwd);
-    if (session.activeMessageUuid !== next.messageUuid) return;
     if (!saved) {
       session.turnError = "no interrupted agent run to resume in this project";
       finishTurn(session, false);
@@ -1353,6 +1396,13 @@ async function runAgentPrompt(session: LogicalSession, next: QueuedPrompt): Prom
       emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: "agent" });
     }
     run = new AgentRun(agentHost(session, model), saved.request, saved.context, saved);
+  } else if (saved?.session_id === session.sessionId) {
+    // A new plan would overwrite the saved one: the conversation's interrupted run continues instead.
+    run = new AgentRun(agentHost(session, model), saved.request, saved.context, saved, next.prompt);
+  } else if (saved) {
+    session.turnError = `an interrupted agent run of another conversation is saved in this project (${describeSavedRun(saved)}): /agent-resume continues it here, /agent-discard drops it`;
+    finishTurn(session, false);
+    return;
   } else {
     run = new AgentRun(agentHost(session, model), next.prompt, next.context);
   }
@@ -1385,15 +1435,28 @@ async function discardSavedAgentRun(session: LogicalSession): Promise<void> {
   finishTurn(session, false);
 }
 
-/** Tell the user an agent run of the project was interrupted and how to continue it. */
+/** Tell the user an agent run of the project was interrupted and how to continue it; its conversation shows its Todo again. */
 async function announceSavedAgentRun(session: LogicalSession): Promise<void> {
   const saved = await loadAgentRun(session.cwd);
   if (!saved || session.closing) return;
   const how = saved.state === "running" ? "OmniCli stopped during" : "An interruption stopped";
+  const own = saved.session_id === session.sessionId;
+  if (own) {
+    if (session.executionMode !== "agent") {
+      session.executionMode = "agent";
+      emitSessionUpdate(session.sessionId, { type: "execution_mode_update", execution_mode: "agent" });
+    }
+    emitSessionUpdate(session.sessionId, {
+      type: "agent_run_update",
+      run: savedRunSnapshot(saved, "Interrupted: send a message to continue where it stopped, or /agent-discard to drop it."),
+    });
+  }
   emitSessionUpdate(session.sessionId, {
     type: "system_notice_update",
     severity: "warning",
-    message: `${how} an agent run in this project: ${describeSavedRun(saved)}. Type /agent-resume to continue it where it stopped, /agent-discard to drop it, or send a new prompt in agent mode to start over.`,
+    message: own
+      ? `${how} this conversation's agent run: ${describeSavedRun(saved)}. Send a message (or /agent-resume) to continue it where it stopped, or /agent-discard to drop it.`
+      : `${how} an agent run in this project: ${describeSavedRun(saved)}. Type /agent-resume to continue it where it stopped, or /agent-discard to drop it before starting another.`,
   });
 }
 
@@ -1422,8 +1485,9 @@ function agentHost(session: LogicalSession, model: CatalogModel): AgentRunHost {
     maxParallel: () => readMaxParallelAgents(session.cwd),
     contextWindow: () => resolveContextWindow(model),
     // Agent sessions are not the logical session's: the status bar shows the run's fullest one.
-    contextUsage: (percent) => {
+    contextUsage: (percent, windowTokens) => {
       session.contextPercentage = percent;
+      session.agentContextWindow = windowTokens;
     },
     persist: (state) => {
       const saved: SavedAgentRun | undefined = state && {
@@ -1536,7 +1600,10 @@ function updateContextPercentage(session: LogicalSession): void {
   if (!usage) return;
   const window = session.contextWindow ?? usage.tokenLimit;
   const used = usage.currentTokens + serverAddedTokens(usage, session.lastRequestTokens);
-  if (window > 0) session.contextPercentage = Math.min(100, Math.round((used / window) * 100));
+  if (window > 0) {
+    session.contextPercentage = Math.min(100, Math.round((used / window) * 100));
+    session.agentContextWindow = undefined;
+  }
 }
 
 function formatTokens(count: number): string {
