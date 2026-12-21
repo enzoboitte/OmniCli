@@ -37,7 +37,7 @@
   ],
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.332",
-    "@microsoft/copilot-sdk": "2.0.5"
+    "@microsoft/copilot-sdk": "2.0.15"
   },
   "scripts": {
     "prepack": "npm --prefix agent-sdk run build",
@@ -45,7 +45,7 @@
     "quality:duplicates:summary": "node scripts/quality/jscpd-warning-summary.mjs jscpd-report/jscpd-report.json"
   },
   "devDependencies": {
-    "jscpd": "5.4.3"
+    "jscpd": "5.4.4"
   },
   "engines": {
     "node": ">=24"
